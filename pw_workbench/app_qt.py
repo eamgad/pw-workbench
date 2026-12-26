@@ -24,26 +24,177 @@ from .findbar import FindBar
 from .example import SI_EXAMPLE, upf_cutoffs, _inverse
 from .runner import Run, new_run_dir
 from .reduce import primitive_cell
-from .structure import read_xyz, bravais, cell_volume, params_from_cell, species
+from . import edit as editops
+from .structure import (VALENCE, read_xyz, bravais, cell_volume, default_k_grid,
+                        params_from_cell, species)
 
 TAB_INPUT, TAB_VIEW, TAB_OUTPUT, TAB_SUMMARY, TAB_PLOT = range(5)
 
 JOB_ORDER = [("scf", "SCF"), ("relax", "Relax"), ("bands", "Bands"),
              ("dos", "DOS"), ("pdos", "PDOS"), ("conv", "Convergence")]
 
-VALENCE = {"H": 1, "He": 2, "Li": 3, "Be": 2, "B": 3, "C": 4, "N": 5, "O": 6, "F": 7, "Ne": 8,
-           "Na": 1, "Mg": 2, "Al": 3, "Si": 4, "P": 5, "S": 6, "Cl": 7, "Ar": 8,
-           "K": 1, "Ca": 2, "Ti": 4, "V": 5, "Cr": 6, "Mn": 7, "Fe": 8, "Co": 9, "Ni": 10,
-           "Cu": 11, "Zn": 12, "Ga": 3, "Ge": 4, "As": 5, "Se": 6, "Br": 7,
-           "Mo": 6, "Ag": 11, "Cd": 12, "In": 3, "Sn": 4, "Sb": 5, "Te": 6, "I": 7,
-           "Ba": 2, "W": 6, "Pt": 10, "Au": 11, "Hg": 12, "Pb": 4, "Bi": 5}
-
-
 def mono_font(size=9):
     f = QFont("Monospace")
     f.setStyleHint(QFont.Monospace)
     f.setPointSize(size)
     return f
+
+
+class SupercellDialog(QDialog):
+    """How many times to repeat the cell, and what that does to the numbers."""
+
+    def __init__(self, structure, parent=None):
+        super().__init__(parent)
+        self.structure = structure
+        self.setWindowTitle("Make a supercell")
+        self.setMinimumWidth(460)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 16, 18, 12)
+        outer.setSpacing(10)
+
+        title = QLabel("The same crystal, repeated")
+        title_font = QFont()
+        title_font.setPointSize(11)
+        title_font.setBold(True)
+        title.setFont(title_font)
+        outer.addWidget(title)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.spins = []
+        for i in range(3):
+            spin = QSpinBox()
+            spin.setRange(1, 8)
+            spin.setValue(2 if i == 0 else 1)
+            spin.valueChanged.connect(self._update)
+            self.spins.append(spin)
+            row.addWidget(spin)
+            if i < 2:
+                row.addWidget(QLabel("×"))
+        row.addStretch(1)
+        outer.addLayout(row)
+
+        self.summary = QLabel("")
+        self.summary.setFont(mono_font(9))
+        outer.addWidget(self.summary)
+        self.note = QLabel("")
+        self.note.setWordWrap(True)
+        self.note.setStyleSheet("color:#555;")
+        outer.addWidget(self.note)
+
+        buttons = QDialogButtonBox()
+        make = buttons.addButton("Make the supercell", QDialogButtonBox.AcceptRole)
+        buttons.addButton("Cancel", QDialogButtonBox.RejectRole)
+        make.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+        self._update()
+
+    def repeats(self):
+        return [spin.value() for spin in self.spins]
+
+    def _update(self):
+        n = self.repeats()
+        new = editops.supercell(self.structure, n)
+        grid = default_k_grid(new)
+        old_grid = default_k_grid(self.structure)
+        before = len(self.structure["atoms"])
+        after = len(new["atoms"])
+        volume_before = cell_volume(self.structure["cell"])
+        volume_after = cell_volume(new["cell"])
+        self.summary.setText("atoms    %d  →  %d\nvolume   %.2f  →  %.2f Å³\nk-grid   %s  →  %s"
+                             % (before, after, volume_before, volume_after,
+                                " ".join(str(v) for v in old_grid),
+                                " ".join(str(v) for v in grid)))
+        self.note.setText("One substituted atom would be %.1f %% of this cell."
+                          % (100.0 / after))
+
+
+class SubstituteDialog(QDialog):
+    """One atom of another element, and what that does to the electron count."""
+
+    def __init__(self, structure, parent=None):
+        super().__init__(parent)
+        self.structure = structure
+        self.setWindowTitle("Substitute an atom")
+        self.setMinimumWidth(520)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 16, 18, 12)
+        outer.setSpacing(10)
+
+        title = QLabel("Another element on one site")
+        title_font = QFont()
+        title_font.setPointSize(11)
+        title_font.setBold(True)
+        title.setFont(title_font)
+        outer.addWidget(title)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
+        self.atom_combo = QComboBox()
+        for i, (sym, x, y, z) in enumerate(structure["atoms"]):
+            self.atom_combo.addItem("#%-3d %-2s  (%.3f, %.3f, %.3f)" % (i + 1, sym, x, y, z), i)
+        self.atom_combo.currentIndexChanged.connect(self._update)
+        form.addRow("atom", self.atom_combo)
+        self.element_combo = QComboBox()
+        self.element_combo.setEditable(True)
+        for sym in sorted(VALENCE):
+            self.element_combo.addItem(sym)
+        self.element_combo.setCurrentText("P")
+        self.element_combo.currentTextChanged.connect(self._update)
+        form.addRow("replace with", self.element_combo)
+        outer.addLayout(form)
+
+        self.cell_label = QLabel("")
+        self.cell_label.setFont(mono_font(9))
+        outer.addWidget(self.cell_label)
+
+        self.keep_check = QCheckBox("keep the cell's electron count at the host's (charged cell)")
+        self.keep_check.setChecked(True)
+        self.keep_check.toggled.connect(self._update)
+        outer.addWidget(self.keep_check)
+
+        self.charge_label = QLabel("")
+        self.charge_label.setWordWrap(True)
+        outer.addWidget(self.charge_label)
+
+        warning = QLabel(editops.FORMATION_WARNING.capitalize() + ".")
+        warning.setWordWrap(True)
+        warning.setStyleSheet("color:#555;")
+        outer.addWidget(warning)
+
+        buttons = QDialogButtonBox()
+        swap = buttons.addButton("Substitute", QDialogButtonBox.AcceptRole)
+        buttons.addButton("Cancel", QDialogButtonBox.RejectRole)
+        swap.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+        self._update()
+
+    def choice(self):
+        index = self.atom_combo.currentData()
+        return int(index), self.element_combo.currentText().strip()
+
+    def keep_host_electrons(self):
+        return self.keep_check.isChecked()
+
+    def _update(self):
+        index = self.atom_combo.currentData()
+        if index is None:
+            return
+        before = self.structure["atoms"][index][0]
+        after = self.element_combo.currentText().strip()
+        grid = default_k_grid(self.structure)
+        self.cell_label.setText("%d atoms · k-grid %s · the cell and the site do not move"
+                                % (len(self.structure["atoms"]),
+                                   " ".join(str(v) for v in grid)))
+        if not after:
+            self.charge_label.setText("")
+            return
+        charge, line = editops.charge_for_substitution(before, after, self.keep_check.isChecked())
+        self.charge_label.setText(line)
 
 
 class ReduceDialog(QDialog):
@@ -109,8 +260,9 @@ class MainWindow(QMainWindow):
         self.settings = settings.load()
         self.env = detect.environment(self.settings)
         self.structure = None
-        self.full_structure = None      # what was loaded, so a reduction is a view, not an edit
+        self.full_structure = None      # what was loaded, so an edit is a view, not a change
         self.reduction = None
+        self.edit_note = None
         self.params = {}
         self.steps = []
         self.run = None
@@ -266,11 +418,19 @@ class MainWindow(QMainWindow):
         self.reduce_btn.setToolTip("Find the smallest cell that still describes this crystal")
         self.reduce_btn.clicked.connect(self._reduce_to_primitive)
         v.addWidget(self.reduce_btn)
-        self.undo_reduce_btn = QPushButton("Back to the original cell")
-        self.undo_reduce_btn.setToolTip("Return to the cell as it was loaded")
-        self.undo_reduce_btn.clicked.connect(self._undo_reduction)
-        self.undo_reduce_btn.setVisible(False)
-        v.addWidget(self.undo_reduce_btn)
+        self.super_btn = QPushButton("Make a supercell…")
+        self.super_btn.setToolTip("Repeat this cell n1 × n2 × n3 times, for a dilute substitution")
+        self.super_btn.clicked.connect(self._make_supercell)
+        v.addWidget(self.super_btn)
+        self.dope_btn = QPushButton("Substitute an atom…")
+        self.dope_btn.setToolTip("Put another element on one site: the lattice and the site stay put")
+        self.dope_btn.clicked.connect(self._substitute)
+        v.addWidget(self.dope_btn)
+        self.undo_btn = QPushButton("Back to the original cell")
+        self.undo_btn.setToolTip("Return to the cell as it was loaded")
+        self.undo_btn.clicked.connect(self._undo_reduction)
+        self.undo_btn.setVisible(False)
+        v.addWidget(self.undo_btn)
         self.structure_label = QLabel("No structure loaded.")
         self.structure_label.setWordWrap(True)
         v.addWidget(self.structure_label)
@@ -777,7 +937,8 @@ class MainWindow(QMainWindow):
         self.structure = st
         self.full_structure = st
         self.reduction = None
-        self.undo_reduce_btn.setVisible(False)
+        self.edit_note = None
+        self.undo_btn.setVisible(False)
         self._apply_defaults()
         if not example:
             base = re.sub(r"[^A-Za-z0-9_]+", "_", os.path.splitext(os.path.basename(path))[0])[:24]
@@ -845,8 +1006,7 @@ class MainWindow(QMainWindow):
         pseudos = self._scan_pseudos(pdir, wrap)
         ecut_w, ecut_r = self._suggest_cutoffs(pdir, pseudos, wrap)
         nelec = sum(VALENCE.get(s, 4) for s, *_ in st["atoms"])
-        a, b, c, *_ = params_from_cell(st["cell"])
-        grid = lambda L: max(1, min(16, int(round(40.0 / max(L, 1e-6)))))
+        nk = default_k_grid(st)
         path = kpath.default_path(st["lattice"])
         self.params = {
             "prefix": "pw", "pseudo_dir": pdir, "pseudos": pseudos,
@@ -854,8 +1014,8 @@ class MainWindow(QMainWindow):
             "occupations": "fixed", "smearing": "gaussian", "degauss": 0.01,
             "nbnd": max(4, nelec // 2 + 4), "conv_thr": 1e-8,
             "etot_conv_thr": 1e-5, "forc_conv_thr": 1e-4, "nstep": 100,
-            "nk": [grid(a), grid(b), grid(c)],
-            "nk_dense": [min(24, 2 * grid(a)), min(24, 2 * grid(b)), min(24, 2 * grid(c))],
+            "nk": list(nk),
+            "nk_dense": [min(24, 2 * v) for v in nk],
             "dos_method": "tetrahedra", "dos_emin": -10.0, "dos_emax": 10.0, "dos_de": 0.05,
             "lattice": st["lattice"],
             "path_labels": path[0] if path else [], "path_points": path[1] if path else [],
@@ -880,9 +1040,8 @@ class MainWindow(QMainWindow):
                                                           ", ".join(species(st["atoms"])),
                                                           st["lattice"], st["volume"],
                                                           st.get("path") or ""))
-            if self.reduction:
-                text += ("\nprimitive cell: reduced from %d atoms (÷%d), same crystal"
-                         % (self.reduction["atoms_before"], self.reduction["order"]))
+            if self.edit_note:
+                text += "\n" + self.edit_note
             self.structure_label.setText(text)
 
     def _read_form(self):
@@ -1150,6 +1309,65 @@ class MainWindow(QMainWindow):
         bar.open_find()
 
     # ---------------- the primitive cell --------------------------------
+    def _apply_edit(self, new_structure, note, tot_charge=0, tot_charge_note=""):
+        """Show an edited cell as a view of the loaded one, keeping the original."""
+        prefix = self.params.get("prefix")
+        new = dict(new_structure)
+        new["path"] = self.structure.get("path") or ""
+        new["comment"] = self.structure.get("comment") or ""
+        new["lattice"] = bravais(new["cell"])
+        new["volume"] = cell_volume(new["cell"])
+        self.structure = new
+        self.edit_note = note
+        self._apply_defaults()
+        if prefix:
+            self.params["prefix"] = prefix
+        if tot_charge:
+            self.params["tot_charge"] = int(tot_charge)
+            self.params["tot_charge_note"] = tot_charge_note
+        self._fill_form()
+        self._rebuild()
+        self.view.set_structure(new)
+        self.undo_btn.setVisible(True)
+
+    def _make_supercell(self):
+        if not self.structure:
+            self.statusBar().showMessage("Load a structure first.")
+            return
+        dialog = SupercellDialog(self.structure, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        repeats = dialog.repeats()
+        before = len(self.structure["atoms"])
+        new = editops.supercell(self.structure, repeats)
+        self._apply_edit(new, "%d×%d×%d supercell: %d → %d atoms"
+                         % (repeats[0], repeats[1], repeats[2], before, len(new["atoms"])))
+        self.statusBar().showMessage(
+            "Supercell %d×%d×%d: %d → %d atoms, volume %.2f → %.2f Å³, k-grid now %s. "
+            "The file is untouched."
+            % (repeats[0], repeats[1], repeats[2], before, len(new["atoms"]),
+               self.full_structure["volume"], self.structure["volume"],
+               " ".join(str(v) for v in self.params["nk"])))
+
+    def _substitute(self):
+        if not self.structure:
+            self.statusBar().showMessage("Load a structure first.")
+            return
+        dialog = SubstituteDialog(self.structure, self)
+        if dialog.exec() != QDialog.Accepted:
+            return
+        index, element = dialog.choice()
+        new, before = editops.substitute(self.structure, index, element)
+        charge, line = editops.charge_for_substitution(before, element,
+                                                       dialog.keep_host_electrons())
+        self._apply_edit(new, "%s substituted for %s at atom %d · %d atoms"
+                         % (element, before, index + 1, len(new["atoms"])),
+                         tot_charge=charge, tot_charge_note=line if charge else "")
+        self.statusBar().showMessage(
+            "%s for %s at atom %d · %d atoms · k-grid %s · %s"
+            % (element, before, index + 1, len(new["atoms"]),
+               " ".join(str(v) for v in self.params["nk"]), line))
+
     def _reduce_to_primitive(self):
         if not self.structure:
             self.statusBar().showMessage("Load a structure first.")
@@ -1163,21 +1381,10 @@ class MainWindow(QMainWindow):
         if dialog.exec() != QDialog.Accepted:
             self.statusBar().showMessage("Kept the cell as it was.")
             return
-        new = dict(result["structure"])
-        new["path"] = self.structure.get("path") or ""
-        new["comment"] = self.structure.get("comment") or ""
-        new["lattice"] = bravais(new["cell"])
-        new["volume"] = cell_volume(new["cell"])
-        prefix = self.params.get("prefix")      # his name for the run, not ours to change
-        self.structure = new
         self.reduction = result
-        self._apply_defaults()
-        if prefix:
-            self.params["prefix"] = prefix
-        self._fill_form()
-        self._rebuild()
-        self.view.set_structure(new)
-        self.undo_reduce_btn.setVisible(True)
+        self._apply_edit(result["structure"],
+                         "primitive cell: reduced from %d atoms (÷%d), same crystal"
+                         % (result["atoms_before"], result["order"]))
         self.statusBar().showMessage(
             "Primitive cell: %d atoms → %d, volume %.2f → %.2f Å³ (÷%d). The file is untouched."
             % (result["atoms_before"], result["atoms_after"], result["volume_before"],
@@ -1188,7 +1395,8 @@ class MainWindow(QMainWindow):
             return
         self.structure = self.full_structure
         self.reduction = None
-        self.undo_reduce_btn.setVisible(False)
+        self.edit_note = None
+        self.undo_btn.setVisible(False)
         self._apply_defaults()
         self._fill_form()
         self._rebuild()

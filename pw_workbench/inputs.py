@@ -54,6 +54,7 @@ def _system(p, extra=None):
         if p.get("smearing"): out.append("  smearing     = '%s'" % p["smearing"])
         if p.get("degauss"):  out.append("  degauss      = %.4f" % p["degauss"])
     if p.get("nbnd"):        out.append("  nbnd         = %d" % p["nbnd"])
+    if p.get("tot_charge"):  out.append("  tot_charge   = %+d" % int(p["tot_charge"]))
     if p.get("nosym"):       out.append("  nosym        = .true.")
     if p.get("noinv"):       out.append("  noinv        = .true.")
     if extra: out.extend(extra)
@@ -83,6 +84,8 @@ def _electrons(p, nscf=False):
 
 def scf(st, p, calculation="scf", fixed=()):
     lines = _control(p, calculation)
+    if p.get("tot_charge_note"):
+        lines = ["! " + p["tot_charge_note"]] + lines
     lines += _system(p)
     lines += _electrons(p)
     if calculation == "relax":

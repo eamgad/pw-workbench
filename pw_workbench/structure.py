@@ -90,6 +90,29 @@ def bravais(cell):
         return "tetragonal-P"
     return "unknown"
 
+# Valence electrons per element, used for the electron count and the band count.
+VALENCE = {"H": 1, "He": 2, "Li": 3, "Be": 2, "B": 3, "C": 4, "N": 5, "O": 6, "F": 7, "Ne": 8,
+           "Na": 1, "Mg": 2, "Al": 3, "Si": 4, "P": 5, "S": 6, "Cl": 7, "Ar": 8,
+           "K": 1, "Ca": 2, "Ti": 4, "V": 5, "Cr": 6, "Mn": 7, "Fe": 8, "Co": 9, "Ni": 10,
+           "Cu": 11, "Zn": 12, "Ga": 3, "Ge": 4, "As": 5, "Se": 6, "Br": 7,
+           "Mo": 6, "Ag": 11, "Cd": 12, "In": 3, "Sn": 4, "Sb": 5, "Te": 6, "I": 7,
+           "Ba": 2, "W": 6, "Pt": 10, "Au": 11, "Hg": 12, "Pb": 4, "Bi": 5}
+
+
+def default_k_grid(structure):
+    """How dense the k-grid should be for this cell.
+
+    Roughly 40 A of cell per k point, but a big cell needs few points: a 64-atom
+    supercell wants 2x2x2 at most, not the 7x7x7 of the cubic cell it came from.
+    The grid is Gamma-centred, which is what a supercell calculation wants.
+    """
+    a, b, c, *_ = params_from_cell(structure["cell"])
+    count = len(structure["atoms"])
+    cap = 2 if count > 40 else 3 if count > 20 else 16
+    grid = lambda length: max(1, min(cap, int(round(40.0 / max(length, 1e-6)))))
+    return [grid(a), grid(b), grid(c)]
+
+
 def species(atoms):
     seen=[]
     for s,_,_,_ in atoms:

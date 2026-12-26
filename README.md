@@ -1,4 +1,4 @@
-# PW Workbench 0.2.6
+# PW Workbench 0.2.7
 
 A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
 DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
@@ -106,6 +106,20 @@ with **Back to the original cell** to return to it. Your file is never touched. 
 cell whose atoms are not an exact repeat comes back unchanged, with a message
 saying no reduction was found, rather than an invented symmetry.
 
+**Make a supercell…** repeats the cell n1 × n2 × n3 times, and says what that does
+before it does it: atoms, volume and the k-grid it will use. A substitution needs a
+big cell to be dilute at all — one atom in a 2×2×2 supercell of the cubic cell is
+1.6 % — and the k-grid falls from 7 7 7 to 2 2 2 on its own.
+
+**Substitute an atom…** puts another element on one site, leaving the cell and the
+site where they are. It tells you what that does to the electron count: replacing
+silicon with phosphorus adds one valence electron, so `tot_charge = +1` keeps the
+cell's electron count at the host's and Quantum ESPRESSO adds the compensating
+background; untick the box to keep the extra electron and the cell neutral. What
+comes out is the total energy of that cell — a formation energy needs the host and
+the pure element calculated the same way plus a charge correction, and this app
+does not do that.
+
 **Ctrl+F** opens a find bar on whichever text pane has the focus — Input,
 Output or Summary. It searches as you type, Enter and Shift+Enter step forward
 and back through the matches, the bar counts them ("3 of 17", or "no matches"),
@@ -163,6 +177,28 @@ the number of old cells in one new one - 4 for the cubic silicon cell, 8 for a
 in fractional units (0.005 Å on a 5 Å cell), which is the number the dialog shows.
 A tighter tolerance refuses a structure whose atoms have been rounded, and a cell
 that is genuinely distorted is refused rather than reduced.
+
+## Doping
+
+A substitution is not a new kind of calculation, it is the same one on a cell whose
+atom list has one element changed. The lattice, the site and the fractional
+coordinates stay exactly as they were; only the species at that site moves. The
+file is never written to, and **Back to the original cell** is always there.
+
+Two things change underneath, and both are shown rather than left to be discovered:
+
+- **The k-grid.** A 64-atom supercell is 10.86 Å across, and 2×2×2 Gamma-centred
+  is what it wants; the 7 7 7 of the cubic cell would be 343 points of wasted time.
+  The grid follows the cell, and the dialog says what it will be.
+- **The electron count.** Phosphorus has five valence electrons where silicon has
+  four. Keeping the cell's electron count at the host's means `tot_charge = +1`,
+  which makes the cell charged, and Quantum ESPRESSO then adds the compensating
+  jellium background on its own. The card is written for you, with a comment line
+  above `&CONTROL` saying why, in the file itself.
+
+The number a run then produces is the total energy of that cell. It is not a
+formation energy: that needs the host cell and the pure element computed the same
+way, and a charged cell needs a correction on top. The dialog says so.
 
 ## The View tab
 
