@@ -6,13 +6,13 @@ import re
 import sys
 import time
 
-from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QGuiApplication, QTextCursor
+from PySide6.QtCore import Qt, QTimer, qVersion
+from PySide6.QtGui import QFont, QGuiApplication, QPixmap, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QGroupBox, QLineEdit, QPushButton, QComboBox, QSpinBox, QLabel, QTabWidget,
     QPlainTextEdit, QFileDialog, QMessageBox, QSplitter, QScrollArea, QToolButton,
-    QFrame, QSizePolicy)
+    QFrame, QSizePolicy, QDialog, QDialogButtonBox, QProgressBar)
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
@@ -51,14 +51,21 @@ class MainWindow(QMainWindow):
         self.params = {}
         self.steps = []
         self.run = None
+        self.run_started = None
         self.log_off = 0
         self.job = "scf"
         self._build()
+        self._build_menu()
         self._refresh_header()
         self.statusBar().showMessage("Ready. Load a structure.")
         self.timer = QTimer(self)
         self.timer.setInterval(400)
         self.timer.timeout.connect(self._poll)
+
+    def _build_menu(self):
+        help_menu = self.menuBar().addMenu("&Help")
+        about = help_menu.addAction("About PW Workbench")
+        about.triggered.connect(self.show_about)
 
     # ---------------- construction ------------------------------------
     def _size_to_screen(self):
@@ -134,8 +141,10 @@ class MainWindow(QMainWindow):
         f = QFrame()
         f.setObjectName("header")
         f.setStyleSheet("#header { background:#f4f3f1; border-bottom:1px solid #d8d6d1; }")
-        v = QVBoxLayout(f)
-        v.setContentsMargins(14, 8, 14, 8)
+        h = QHBoxLayout(f)
+        h.setContentsMargins(14, 8, 14, 8)
+        h.setSpacing(8)
+        v = QVBoxLayout()
         v.setSpacing(2)
         title = QLabel("PW Workbench %s" % __version__)
         tf = QFont()
@@ -149,6 +158,19 @@ class MainWindow(QMainWindow):
         self.env_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(title)
         v.addWidget(self.env_label)
+        h.addLayout(v, 1)
+        self.busy = QProgressBar()
+        self.busy.setRange(0, 0)
+        self.busy.setTextVisible(False)
+        self.busy.setFixedSize(120, 10)
+        self.busy.setToolTip("A run is in progress")
+        self.busy.setVisible(False)
+        h.addWidget(self.busy, 0, Qt.AlignVCenter)
+        about = QPushButton("About")
+        about.setFlat(True)
+        about.setToolTip("About PW Workbench")
+        about.clicked.connect(self.show_about)
+        h.addWidget(about, 0, Qt.AlignTop)
         return f
 
     def _structure_box(self):
@@ -299,14 +321,11 @@ class MainWindow(QMainWindow):
         h.setContentsMargins(0, 0, 0, 0)
         self.run_btn = QPushButton("Run")
         self.run_btn.setDefault(True)
-        self.run_btn.clicked.connect(self._run)
-        self.stop_btn = QPushButton("Stop")
-        self.stop_btn.setEnabled(False)
-        self.stop_btn.clicked.connect(self._stop)
+        self.run_btn.setMinimumWidth(90)
+        self.run_btn.clicked.connect(self._on_primary)
         self.report_btn = QPushButton("Save report…")
         self.report_btn.clicked.connect(self._save_report)
         h.addWidget(self.run_btn)
-        h.addWidget(self.stop_btn)
         h.addWidget(self.report_btn)
         h.addStretch(1)
         return w
@@ -350,6 +369,143 @@ class MainWindow(QMainWindow):
         return self.tabs
 
     # ---------------- header and programs ------------------------------
+    def _qe_line(self):
+        env = self.env
+        version = env.get("version")
+        pw = env["binaries"].get("pw.x")
+        if version and pw:
+            return "Quantum ESPRESSO %s, at %s" % (version, pw)
+        if pw:
+            return "Quantum ESPRESSO, at %s (version not read yet)" % pw
+        return "no pw.x found yet: set it in Programs and folders"
+
+    def _build_line(self):
+        if getattr(sys, "frozen", False):
+            return ("This is the packaged Windows build: the program is the exe itself, "
+                    "with no Python needed beside it.")
+        return ("This is a copy run from source, so its version is whatever the "
+                "pw_workbench package in the folder it was started from says.")
+
+    def _portrait(self):
+        """96 px wide, height from the image, never upscaled, nothing when absent."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        for name in ("portrait.jpeg", "portrait.jpg", "portrait.png"):
+            path = os.path.join(here, "assets", name)
+            if not os.path.isfile(path):
+                continue
+            pixmap = QPixmap(path)
+            if pixmap.isNull():
+                continue
+            if pixmap.width() > 96:
+                pixmap = pixmap.scaledToWidth(96, Qt.SmoothTransformation)
+            return pixmap
+        return None
+
+    def _copy_link(self, text, button):
+        QApplication.clipboard().setText(text)
+        button.setText("Copied")
+        QTimer.singleShot(1200, lambda: button.setText("Copy"))
+
+    def show_about(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("About PW Workbench")
+        dialog.setMinimumWidth(580)
+        outer = QVBoxLayout(dialog)
+        outer.setContentsMargins(18, 16, 18, 12)
+        outer.setSpacing(10)
+
+        head = QHBoxLayout()
+        head.setSpacing(14)
+        pixmap = self._portrait()
+        if pixmap is not None:
+            portrait = QLabel()
+            portrait.setPixmap(pixmap)
+            portrait.setFixedSize(pixmap.size())
+            portrait.setToolTip("Prof. Dr Elshafie Gad")
+            portrait.setAccessibleName("Prof. Dr Elshafie Gad")
+            head.addWidget(portrait, 0, Qt.AlignTop)
+        titles = QVBoxLayout()
+        titles.setSpacing(4)
+        name = QLabel("PW Workbench %s" % __version__)
+        name_font = QFont()
+        name_font.setPointSize(15)
+        name_font.setBold(True)
+        name.setFont(name_font)
+        build = QLabel(self._build_line())
+        build.setWordWrap(True)
+        build.setStyleSheet("color:#555;")
+        titles.addWidget(name)
+        titles.addWidget(build)
+        titles.addStretch(1)
+        head.addLayout(titles, 1)
+        outer.addLayout(head)
+
+        try:
+            from PySide6 import __version__ as pyside_version
+        except Exception:
+            pyside_version = "unknown"
+        running = "Python %s, Qt %s (PySide6 %s)" % (platform.python_version(),
+                                                     qVersion(), pyside_version)
+        if getattr(sys, "frozen", False):
+            running = "packaged exe, " + running
+
+        rows = QFormLayout()
+        rows.setLabelAlignment(Qt.AlignRight)
+        rows.setHorizontalSpacing(12)
+        rows.setVerticalSpacing(6)
+
+        def row(label, value):
+            cell = QLabel(value)
+            cell.setWordWrap(True)
+            cell.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            rows.addRow(label + ":", cell)
+
+        row("Version", __version__)
+        row("Running", running)
+        row("Author", "Elshafie A.M. Gad\nProfessor of Petroleum & Petrochemicals, "
+                      "Egyptian Petroleum Research Institute, Cairo.")
+        row("Licence", "GPL-2.0, the same licence as Quantum ESPRESSO. "
+                       "This program comes with no warranty.")
+        row("Quantum ESPRESSO", self._qe_line())
+        outer.addLayout(rows)
+
+        outer.addSpacing(4)
+        paragraph = QLabel(
+            "A window for running Quantum ESPRESSO on a crystal you already have: it writes "
+            "the input, runs the pw.x you point it at, streams the output and reads the "
+            "numbers back, drawing the bands, DOS and PDOS itself.")
+        paragraph.setWordWrap(True)
+        outer.addWidget(paragraph)
+
+        links = QGroupBox("Links")
+        links_layout = QVBoxLayout(links)
+        hint = QLabel("Select the text and copy it, or use Copy. Nothing is opened for you.")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#555;")
+        links_layout.addWidget(hint)
+        for label, url in (("Author's site", "https://eamgad.github.io/"),
+                           ("Releases", "https://github.com/eamgad/pw-workbench/releases")):
+            line = QHBoxLayout()
+            tag = QLabel(label)
+            tag.setFixedWidth(100)
+            field = QLineEdit(url)
+            field.setReadOnly(True)
+            field.setCursorPosition(0)
+            copy = QPushButton("Copy")
+            copy.setFixedWidth(70)
+            copy.clicked.connect(lambda _=False, u=url, b=copy: self._copy_link(u, b))
+            line.addWidget(tag)
+            line.addWidget(field, 1)
+            line.addWidget(copy)
+            links_layout.addLayout(line)
+        outer.addWidget(links)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Close)
+        buttons.rejected.connect(dialog.reject)
+        buttons.accepted.connect(dialog.accept)
+        outer.addWidget(buttons)
+        dialog.exec()
+
     def _refresh_header(self):
         b = self.env["binaries"]
         pw = b.get("pw.x") or "not found"
@@ -507,36 +663,69 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("Loaded %s: %d atoms, %s"
                                      % (st["path"], len(st["atoms"]), st["lattice"]))
 
-    def _apply_defaults(self):
-        st = self.structure
-        pdir = self.settings.get("pseudo_dir") or (self.env["pseudo_dirs"] or [""])[0]
-        wrap = self.env.get("wrapper") or ""
+    def _scan_pseudos(self, pdir, wrap=""):
         files = detect.list_pseudos(pdir, wrap)
-        pseudos = {}
-        for s in species(st["atoms"]):
-            cands = [f for f in files if f.split(".")[0] == s or f.startswith(s + ".") or f.startswith(s + "-")]
-            pbe = [f for f in cands if "pbe" in f.lower()]
-            pseudos[s] = (pbe or cands or [None])[0]
+        return {el: detect.match_pseudo(el, files) for el in species(self.structure["atoms"])}
+
+    def _suggest_cutoffs(self, pdir, pseudos, wrap=""):
         ecut_w, ecut_r, kinds = 40.0, 320.0, []
-        for s in species(st["atoms"]):
-            if pseudos.get(s):
-                w, r_, k = upf_cutoffs(os.path.join(pdir, pseudos[s]), wrap)
-                kinds.append(k)
-                if w:
-                    ecut_w = max(ecut_w, w)
-                if r_:
-                    ecut_r = max(ecut_r, r_)
+        for el in species(self.structure["atoms"]):
+            f = pseudos.get(el)
+            if not f:
+                continue
+            w, r_, k = upf_cutoffs(os.path.join(pdir, f), wrap)
+            kinds.append(k)
+            if w:
+                ecut_w = max(ecut_w, w)
+            if r_:
+                ecut_r = max(ecut_r, r_)
         if ecut_r <= ecut_w:
             ecut_r = 4 * ecut_w
         if any(k in ("US", "PAW") for k in kinds) and ecut_r < 8 * ecut_w:
             ecut_r = 8 * ecut_w
+        return round(ecut_w, 1), round(ecut_r, 1)
+
+    def _rescan_pseudos(self):
+        """Look at the folder again, every time an input is built.
+
+        The folder can be typed, browsed or filled by Find in a folder long
+        after the structure was loaded, so the element-to-file map is not
+        something to compute once at load time."""
+        if not self.structure:
+            return
+        pdir = self.w["pseudo_dir"].text().strip()
+        wrap = self.env.get("wrapper") or ""
+        new = self._scan_pseudos(pdir, wrap)
+        old = self.params.get("pseudos") or {}
+        self.params["pseudo_dir"] = pdir
+        self.params["pseudos"] = new
+        if new == old:
+            return
+        suggested = self.params.get("_suggested")
+        w, r_ = self._suggest_cutoffs(pdir, new, wrap)
+        try:
+            untouched = (float(self.w["ecutwfc"].text()) == (suggested or (None, None))[0]
+                         and float(self.w["ecutrho"].text()) == (suggested or (None, None))[1])
+        except (TypeError, ValueError):
+            untouched = False
+        if untouched:
+            self.w["ecutwfc"].setText(str(w))
+            self.w["ecutrho"].setText(str(r_))
+        self.params["_suggested"] = (w, r_)
+
+    def _apply_defaults(self):
+        st = self.structure
+        pdir = self.settings.get("pseudo_dir") or (self.env["pseudo_dirs"] or [""])[0]
+        wrap = self.env.get("wrapper") or ""
+        pseudos = self._scan_pseudos(pdir, wrap)
+        ecut_w, ecut_r = self._suggest_cutoffs(pdir, pseudos, wrap)
         nelec = sum(VALENCE.get(s, 4) for s, *_ in st["atoms"])
         a, b, c, *_ = params_from_cell(st["cell"])
         grid = lambda L: max(1, min(16, int(round(40.0 / max(L, 1e-6)))))
         path = kpath.default_path(st["lattice"])
         self.params = {
             "prefix": "pw", "pseudo_dir": pdir, "pseudos": pseudos,
-            "ecutwfc": round(ecut_w, 1), "ecutrho": round(ecut_r, 1),
+            "ecutwfc": ecut_w, "ecutrho": ecut_r, "_suggested": (ecut_w, ecut_r),
             "occupations": "fixed", "smearing": "gaussian", "degauss": 0.01,
             "nbnd": max(4, nelec // 2 + 4), "conv_thr": 1e-8,
             "etot_conv_thr": 1e-5, "forc_conv_thr": 1e-4, "nstep": 100,
@@ -600,6 +789,7 @@ class MainWindow(QMainWindow):
         if not self.structure:
             return
         self._read_form()
+        self._rescan_pseudos()
         p = dict(self.params)
         p["nat"] = len(self.structure["atoms"])
         p["ntyp"] = len(species(self.structure["atoms"]))
@@ -637,13 +827,20 @@ class MainWindow(QMainWindow):
         self._apply_programs()
         self._rebuild()
         if not self.steps:
-            return
-        missing = [s for s, f in (self.params.get("pseudos") or {}).items() if not f]
-        if missing and not self.env.get("wrapper"):
-            QMessageBox.warning(self, "No pseudopotential",
-                                "No pseudopotential file for %s in\n%s\n\n"
-                                "Put the .UPF files there, or point the Pseudos field at the folder that has them."
-                                % (", ".join(missing), self.params.get("pseudo_dir")))
+            missing = [el for el, f in (self.params.get("pseudos") or {}).items() if not f]
+            if missing:
+                pdir = self.params.get("pseudo_dir") or "(empty)"
+                QMessageBox.warning(
+                    self, "No pseudopotential",
+                    "No pseudopotential file for %s in\n%s\n\n"
+                    "The app looks for a file whose name starts with the element, "
+                    "such as %s.pz-vbc.UPF or %s.pbe-n-kjpaw_psl.1.0.0.UPF, and it "
+                    "does not care about the case of .UPF.\n\n"
+                    "Put the file there, or point the Pseudos field at the folder that has it."
+                    % (", ".join(missing), pdir, missing[0], missing[0]))
+            else:
+                QMessageBox.warning(self, "Cannot write this input",
+                                    self.input_view.toPlainText()[:800])
             return
         root = self.settings.get("run_root") or os.path.join(os.path.expanduser("~"),
                                                              "pw-workbench", "runs")
@@ -661,11 +858,13 @@ class MainWindow(QMainWindow):
         self.log_off = 0
         self.output_view.clear()
         self.summary_view.clear()
+        self.run_started = time.monotonic()
         self.run.start()
-        self.run_btn.setEnabled(False)
-        self.stop_btn.setEnabled(True)
+        self.run_btn.setText("Stop")
+        self.run_btn.setToolTip("Stop this run")
+        self.busy.setVisible(True)
         self.tabs.setCurrentIndex(1)
-        self.statusBar().showMessage("Running in %s" % run_dir)
+        self._update_status("Running")
         self.timer.start()
 
     def _write_versions(self, run_dir):
@@ -686,10 +885,31 @@ class MainWindow(QMainWindow):
         for element, f in (self.params.get("pseudos") or {}).items():
             lines.append("%-9s %s  %s" % ("pseudo", element, f or "not found"))
         try:
-            with open(os.path.join(run_dir, "versions.txt"), "w") as fh:
+            with open(os.path.join(run_dir, "versions.txt"), "w", encoding="utf-8") as fh:
                 fh.write("\n".join(lines) + "\n")
         except OSError:
             pass
+
+    def _on_primary(self):
+        if self.run and self.run.status == "running":
+            self._stop()
+        else:
+            self._run()
+
+    @staticmethod
+    def _clock(seconds):
+        seconds = int(max(0, seconds))
+        if seconds < 3600:
+            return "%02d:%02d" % (seconds // 60, seconds % 60)
+        return "%d:%02d:%02d" % (seconds // 3600, (seconds % 3600) // 60, seconds % 60)
+
+    def _update_status(self, prefix):
+        if not self.run_started:
+            return
+        step = (self.run.current if self.run else "") or ""
+        where = self.run.root if self.run else ""
+        self.statusBar().showMessage("%s %s · %s elapsed · %s"
+                                     % (prefix, step, self._clock(time.monotonic() - self.run_started), where))
 
     def _stop(self):
         if self.run:
@@ -701,7 +921,7 @@ class MainWindow(QMainWindow):
             self.timer.stop()
             return
         try:
-            with open(self.run.log_path, errors="replace") as fh:
+            with open(self.run.log_path, encoding="utf-8", errors="replace") as fh:
                 fh.seek(self.log_off)
                 chunk = fh.read()
                 self.log_off = fh.tell()
@@ -715,18 +935,25 @@ class MainWindow(QMainWindow):
         if self.run.status != "running":
             self.timer.stop()
             self._finish()
+            return
+        self._update_status("Running")
 
     def _finish(self):
-        self.run_btn.setEnabled(True)
-        self.stop_btn.setEnabled(False)
+        self.run_btn.setText("Run")
+        self.run_btn.setToolTip("")
+        self.busy.setVisible(False)
         self.summary_view.setPlainText("\n".join(self._summary_rows()))
         self._plot()
+        took = self._clock(time.monotonic() - self.run_started) if self.run_started else "00:00"
         if self.run.status == "done":
             self.tabs.setCurrentIndex(3 if self.job in ("bands", "dos", "pdos", "conv") else 2)
-            self.statusBar().showMessage("Finished. %s" % self.run.root)
+            self.statusBar().showMessage("Finished in %s · %s" % (took, self.run.root))
+        elif self.run.status == "stopped":
+            self.tabs.setCurrentIndex(1)
+            self.statusBar().showMessage("Stopped after %s by you · %s" % (took, self.run.root))
         else:
             self.tabs.setCurrentIndex(1)
-            self.statusBar().showMessage("Stopped: %s. See the Output tab." % self.run.status)
+            self.statusBar().showMessage("Failed after %s · see the Output tab · %s" % (took, self.run.root))
 
     def _summary_rows(self):
         run = self.run
@@ -736,7 +963,7 @@ class MainWindow(QMainWindow):
         steps = []
         for name, info in run.results.items():
             try:
-                steps.append((name, open(info["out"], errors="replace").read()))
+                steps.append((name, open(info["out"], encoding="utf-8", errors="replace").read()))
             except OSError:
                 steps.append((name, ""))
         return summary.rows(steps, job=self.job,
@@ -764,7 +991,7 @@ class MainWindow(QMainWindow):
         for s in self.run.steps:
             f = os.path.join(self.run.root, s["name"] + ".out")
             if os.path.exists(f):
-                outs.append((s["name"] + ".out", open(f, errors="replace").read()))
+                outs.append((s["name"] + ".out", open(f, encoding="utf-8", errors="replace").read()))
         default = os.path.join(self.run.root, "%s_report.txt" % (p.get("prefix") or "pw"))
         path, _ = QFileDialog.getSaveFileName(self, "Save report", default, "text (*.txt)")
         if not path:
@@ -780,7 +1007,7 @@ class MainWindow(QMainWindow):
             f = os.path.join(self.run.root, s["name"] + ".out")
             if not os.path.exists(f):
                 continue
-            r = parse.parse_out(open(f, errors="replace").read())
+            r = parse.parse_out(open(f, encoding="utf-8", errors="replace").read())
             if "fermi_ev" in r:
                 return r["fermi_ev"]
             if "homo_ev" in r:
@@ -807,7 +1034,7 @@ class MainWindow(QMainWindow):
             for s in self.run.steps:
                 f = os.path.join(self.run.root, s["name"] + ".out")
                 if os.path.exists(f):
-                    r = parse.parse_out(open(f, errors="replace").read())
+                    r = parse.parse_out(open(f, encoding="utf-8", errors="replace").read())
                     energies.append(r.get("energy_ry", 0.0))
             plot_qt.draw_conv(ax, self.params.get("conv_cutoffs") or [], energies)
         elif self.job in ("dos", "pdos"):

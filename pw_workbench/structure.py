@@ -39,7 +39,7 @@ def params_from_cell(cell):
     return v[0],v[1],v[2],ang(cell[1],cell[2]),ang(cell[0],cell[2]),ang(cell[0],cell[1])
 
 def read_xyz(path):
-    with open(path, "r", errors="replace") as fh:
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
         lines = fh.read().splitlines()
     if len(lines) < 2:
         raise ValueError("not an xyz file: fewer than two lines")

@@ -85,7 +85,7 @@ def parse_bands(path):
     """bands.x filband.gnu: one block per band, 'x energy' lines, energies in eV."""
     bands, cur = [], []
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 line = line.strip()
                 if not line:
@@ -103,7 +103,7 @@ def parse_bands(path):
 def parse_dos(path):
     xs, ys = [], []
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 p = line.split()
                 if len(p) >= 2:
@@ -120,7 +120,7 @@ def parse_pdos_tot(path):
     """projwfc .pdos_tot: E, DOS, PDOS... columns, states/eV against eV."""
     xs, tot, proj = [], [], []
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 p = line.split()
                 if len(p) >= 3:

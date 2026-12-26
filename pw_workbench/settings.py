@@ -25,7 +25,7 @@ DEFAULTS = {
 def load():
     s = dict(DEFAULTS)
     try:
-        with open(path()) as fh:
+        with open(path(), encoding="utf-8") as fh:
             s.update({k: v for k, v in json.load(fh).items() if k in DEFAULTS})
     except (OSError, ValueError):
         pass
@@ -34,6 +34,6 @@ def load():
 def save(s):
     os.makedirs(config_dir(), exist_ok=True)
     tmp = path() + ".tmp"
-    with open(tmp, "w") as fh:
+    with open(tmp, "w", encoding="utf-8") as fh:
         json.dump({k: s.get(k, "") for k in DEFAULTS}, fh, indent=2)
     os.replace(tmp, path())

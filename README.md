@@ -1,4 +1,4 @@
-# PW Workbench 0.2.2
+# PW Workbench 0.2.3
 
 A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
 DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
@@ -85,6 +85,9 @@ Right: four tabs.
   and for the convergence job a table of energy against cutoff.
 - **Plot** is bands along the k-path with the Fermi level at zero, DOS or PDOS
   against energy, or the convergence curve. The toolbar saves the figure.
+
+**Help → About**, or the About button in the header, shows the version, the
+licence, the Quantum ESPRESSO it is running against and the source link.
 
 The header always shows the Quantum ESPRESSO version and **the exact `pw.x` that
 will run**, so a second QE build on the same machine cannot be picked silently.

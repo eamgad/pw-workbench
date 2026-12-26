@@ -15,12 +15,18 @@ class Run:
         self.proc = None
         self.stop_flag = False
         self.results = {}
+        self.step_started = None
         self.started = None
         self.finished = None
 
     def log(self, text):
-        with open(self.log_path, "a") as fh:
-            fh.write(text.rstrip("\n") + "\n")
+        """One line in the run's log, flushed at once so the window sees it."""
+        try:
+            with open(self.log_path, "a", encoding="utf-8", buffering=1) as fh:
+                fh.write(text.rstrip("\n") + "\n")
+                fh.flush()
+        except OSError:
+            pass
 
     def command(self, exe):
         path = self.env["binaries"].get(exe) or exe
@@ -44,24 +50,39 @@ class Run:
                 if self.stop_flag:
                     self.status = "stopped"; self.log("stopped by the user"); return
                 self.current = step["name"]
+                self.step_started = datetime.datetime.now()
                 inp = os.path.join(self.root, step["name"] + ".in")
                 out = os.path.join(self.root, step["name"] + ".out")
-                with open(inp, "w") as fh:
+                with open(inp, "w", encoding="utf-8") as fh:
                     fh.write(step["input"])
                 self.log("== %s  (%s)" % (step["name"], step["exe"]))
                 cmd = self.command(step["exe"])
                 self.log("$ " + " ".join(cmd))
-                with open(inp) as fin, open(out, "w") as fout:
-                    extra = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
-                    self.proc = subprocess.Popen(cmd, cwd=self.root, stdin=fin,
-                                                 stdout=fout, stderr=subprocess.STDOUT,
-                                                 **extra)
+                child_env = dict(os.environ)
+                # Intel and gfortran both hold a pipe buffer unless told not to;
+                # without this the output arrives in 4 KB bursts or not at all
+                child_env["FORT_BUFFERED"] = "false"
+                child_env.setdefault("GFORTRAN_UNBUFFERED_ALL", "y")
+                extra = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
+                with open(inp, encoding="utf-8") as fin, \
+                        open(out, "w", encoding="utf-8", buffering=1) as fout:
+                    self.proc = subprocess.Popen(
+                        cmd, cwd=self.root, stdin=fin, stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT, text=True, bufsize=1,
+                        env=child_env, **extra)
+                    # read the child's output as it arrives, keeping the .out file
+                    # whole and echoing each line into the log the window watches
+                    for line in iter(self.proc.stdout.readline, ""):
+                        fout.write(line)
+                        fout.flush()
+                        self.log(line.rstrip("\n"))
+                    self.proc.stdout.close()
                     self.proc.wait()
                 code = self.proc.returncode
                 self.log("%s exited with %d" % (step["name"], code))
                 self.results[step["name"]] = {"exit": code, "out": out}
-                text = open(out, errors="replace").read()
-                if "JOB DONE" not in text and step["exe"] != "bands.x" and step["exe"] != "dos.x":
+                text = open(out, encoding="utf-8", errors="replace").read()
+                if "JOB DONE" not in text and step["exe"] not in ("bands.x", "dos.x"):
                     self.status = "failed"
                     self.log("stopped: %s did not reach JOB DONE" % step["name"])
                     return

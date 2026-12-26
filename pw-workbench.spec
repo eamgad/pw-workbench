@@ -6,7 +6,7 @@ a = Analysis(
     ['packaging/entry.pyw'],
     pathex=['.'],
     binaries=[],
-    datas=[],
+    datas=[('pw_workbench/assets', 'pw_workbench/assets')],
     hiddenimports=['matplotlib.backends.backend_qtagg'],
     hookspath=[],
     runtime_hooks=[],

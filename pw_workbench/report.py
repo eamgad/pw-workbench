@@ -11,6 +11,6 @@ def write(path, header, summary_rows, outputs):
         lines.append(row)
     for name, text in outputs:
         lines += ["", "===== %s =====" % name, text]
-    with open(path, "w") as fh:
+    with open(path, "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
     return path

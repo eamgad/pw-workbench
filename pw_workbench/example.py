@@ -23,7 +23,7 @@ def upf_cutoffs(path, wrapper=""):
             head = None
     else:
         try:
-            with open(path, errors="replace") as fh:
+            with open(path, encoding="utf-8", errors="replace") as fh:
                 head = fh.read(40000)
         except OSError:
             head = None

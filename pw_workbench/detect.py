@@ -242,6 +242,21 @@ def list_pseudos(directory, wrapper=""):
         return []
     return sorted(f for f in os.listdir(directory) if f.lower().endswith(".upf"))
 
+def match_pseudo(element, files):
+    """Si -> Si.pz-vbc.UPF, from whatever .upf names a folder holds.
+
+    The Quantum ESPRESSO library ships .UPF in upper case and a file may be
+    named si.* or Si-*, so nothing here depends on the case."""
+    el = element.lower()
+    cands = []
+    for f in files:
+        low = f.lower()
+        if low.split(".")[0] == el or low.startswith(el + ".") or low.startswith(el + "-"):
+            cands.append(f)
+    pbe = [f for f in cands if "pbe" in f.lower()]
+    return (pbe or cands or [None])[0]
+
+
 def environment(settings=None):
     settings = settings or {}
     wrapper = (settings.get("wrapper") or "").strip()

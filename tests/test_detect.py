@@ -58,6 +58,23 @@ def main():
 
     good &= check("memory is readable here", detect.total_memory_bytes() > 0, True)
 
+    # pseudopotential names, as the QE library ships them
+    files = ["Si.pz-vbc.UPF", "Si.pbe-n-rrkjus_psl.1.0.0.UPF", "O.pbe-n-kjpaw_psl.1.0.0.UPF",
+             "C.pz-vbc.UPF"]
+    good &= check("Si picks the PBE set", detect.match_pseudo("Si", files),
+                  "Si.pbe-n-rrkjus_psl.1.0.0.UPF")
+    good &= check("O picks its own file", detect.match_pseudo("O", files),
+                  "O.pbe-n-kjpaw_psl.1.0.0.UPF")
+    good &= check("C picks its own file", detect.match_pseudo("C", files), "C.pz-vbc.UPF")
+    good &= check("upper-case .UPF alone", detect.match_pseudo("Si", ["Si.pz-vbc.UPF"]),
+                  "Si.pz-vbc.UPF")
+    good &= check("lower-case file name", detect.match_pseudo("Si", ["si.pz-vbc.upf"]),
+                  "si.pz-vbc.upf")
+    good &= check("dash form", detect.match_pseudo("Si", ["Si-pz-vbc.UPF"]), "Si-pz-vbc.UPF")
+    good &= check("missing element", detect.match_pseudo("Fe", files), None)
+    good &= check("no file is mistaken for another element",
+                  detect.match_pseudo("S", ["Si.pz-vbc.UPF"]), None)
+
     # explicit settings win, and are reported under the canonical names
     with tempfile.TemporaryDirectory() as root:
         pw = os.path.join(root, "pw.x")
