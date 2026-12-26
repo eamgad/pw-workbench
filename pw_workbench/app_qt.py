@@ -12,15 +12,18 @@ from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QGroupBox, QLineEdit, QPushButton, QComboBox, QSpinBox, QLabel, QTabWidget,
     QPlainTextEdit, QFileDialog, QMessageBox, QSplitter, QScrollArea, QToolButton,
-    QFrame, QSizePolicy, QDialog, QDialogButtonBox, QProgressBar)
+    QFrame, QSizePolicy, QDialog, QDialogButtonBox, QProgressBar, QCheckBox)
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 
 from . import __version__, detect, estimate as est, jobs, kpath, parse, plot_qt, report, settings, summary
+from .viewer import CrystalView
 from .example import SI_EXAMPLE, upf_cutoffs, _inverse
 from .runner import Run, new_run_dir
 from .structure import read_xyz, bravais, cell_volume, params_from_cell, species
+
+TAB_INPUT, TAB_VIEW, TAB_OUTPUT, TAB_SUMMARY, TAB_PLOT = range(5)
 
 JOB_ORDER = [("scf", "SCF"), ("relax", "Relax"), ("bands", "Bands"),
              ("dos", "DOS"), ("pdos", "PDOS"), ("conv", "Convergence")]
@@ -345,6 +348,31 @@ class MainWindow(QMainWindow):
         iv.addWidget(self.input_view, 1)
         self.tabs.addTab(ip, "Input")
 
+        # the structure, drawn by hand: drag to rotate, wheel to zoom
+        vp = QWidget()
+        vv = QVBoxLayout(vp)
+        vv.setContentsMargins(6, 6, 6, 6)
+        vv.setSpacing(6)
+        bar = QHBoxLayout()
+        reset = QPushButton("Reset view")
+        reset.clicked.connect(lambda: self.view.reset_view())
+        save = QPushButton("Save PNG…")
+        save.clicked.connect(self._save_view)
+        images = QCheckBox("Periodic images")
+        images.setToolTip("Draw the neighbouring cells as well")
+        images.toggled.connect(lambda on: self.view.set_images(on))
+        hint = QLabel("Drag to rotate · wheel to zoom")
+        hint.setStyleSheet("color:#666;")
+        bar.addWidget(reset)
+        bar.addWidget(save)
+        bar.addWidget(images)
+        bar.addStretch(1)
+        bar.addWidget(hint)
+        vv.addLayout(bar)
+        self.view = CrystalView()
+        vv.addWidget(self.view, 1)
+        self.tabs.addTab(vp, "View")
+
         self.output_view = QPlainTextEdit()
         self.output_view.setReadOnly(True)
         self.output_view.setFont(mono_font(9))
@@ -635,8 +663,15 @@ class MainWindow(QMainWindow):
     def _load_structure(self, path=None, example=False):
         try:
             if example:
-                st = {"atoms": list(SI_EXAMPLE["atoms"]), "cell": SI_EXAMPLE["cell"],
-                      "comment": SI_EXAMPLE["comment"], "path": "built-in silicon example"}
+                # the example is written in cartesian coordinates like any other
+                # structure, so it goes through the same conversion to fractional
+                cell = SI_EXAMPLE["cell"]
+                inv = _inverse(cell)
+                atoms = [(sym, *[sum(inv[i][j] * (x, y, z)[j] for j in range(3))
+                                 for i in range(3)])
+                         for sym, x, y, z in SI_EXAMPLE["atoms"]]
+                st = {"atoms": atoms, "cell": cell, "comment": SI_EXAMPLE["comment"],
+                      "path": "built-in silicon example"}
             else:
                 if not path:
                     raise ValueError("Choose a structure file first.")
@@ -660,6 +695,7 @@ class MainWindow(QMainWindow):
             self.params["prefix"] = base or "pw"
         self._fill_form()
         self._rebuild()
+        self.view.set_structure(st)
         self.statusBar().showMessage("Loaded %s: %d atoms, %s"
                                      % (st["path"], len(st["atoms"]), st["lattice"]))
 
@@ -863,7 +899,7 @@ class MainWindow(QMainWindow):
         self.run_btn.setText("Stop")
         self.run_btn.setToolTip("Stop this run")
         self.busy.setVisible(True)
-        self.tabs.setCurrentIndex(1)
+        self.tabs.setCurrentIndex(TAB_OUTPUT)
         self._update_status("Running")
         self.timer.start()
 
@@ -946,13 +982,14 @@ class MainWindow(QMainWindow):
         self._plot()
         took = self._clock(time.monotonic() - self.run_started) if self.run_started else "00:00"
         if self.run.status == "done":
-            self.tabs.setCurrentIndex(3 if self.job in ("bands", "dos", "pdos", "conv") else 2)
+            self.tabs.setCurrentIndex(TAB_PLOT if self.job in ("bands", "dos", "pdos", "conv")
+                                      else TAB_SUMMARY)
             self.statusBar().showMessage("Finished in %s · %s" % (took, self.run.root))
         elif self.run.status == "stopped":
-            self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentIndex(TAB_OUTPUT)
             self.statusBar().showMessage("Stopped after %s by you · %s" % (took, self.run.root))
         else:
-            self.tabs.setCurrentIndex(1)
+            self.tabs.setCurrentIndex(TAB_OUTPUT)
             self.statusBar().showMessage("Failed after %s · see the Output tab · %s" % (took, self.run.root))
 
     def _summary_rows(self):
@@ -970,6 +1007,22 @@ class MainWindow(QMainWindow):
                             conv_cutoffs=self.params.get("conv_cutoffs"),
                             natoms=len(self.structure["atoms"]) if self.structure else None,
                             header=header)
+
+    def _save_view(self):
+        if not self.structure:
+            QMessageBox.information(self, "PW Workbench", "Load a structure first.")
+            return
+        default = os.path.join(os.path.expanduser("~"),
+                               "%s_view.png" % (self.params.get("prefix") or "structure"))
+        path, _ = QFileDialog.getSaveFileName(self, "Save the view", default, "PNG image (*.png)")
+        if not path:
+            return
+        if not path.lower().endswith(".png"):
+            path += ".png"
+        if self.view.render_image().save(path, "PNG"):
+            self.statusBar().showMessage("Saved the view: %s" % path)
+        else:
+            QMessageBox.warning(self, "Could not save", "The image could not be written to\n%s" % path)
 
     def _save_report(self):
         if not self.run:

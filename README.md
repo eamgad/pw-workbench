@@ -1,4 +1,4 @@
-# PW Workbench 0.2.3
+# PW Workbench 0.2.4
 
 A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
 DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
@@ -74,9 +74,17 @@ that `pw.x` went with it.
 ## The window
 
 Left: the structure, the calculation, and (collapsed) the programs and folders.
-Right: four tabs.
+Right: five tabs.
 
 - **Input** shows every file exactly as it will be written, one per step.
+- **View** is the crystal itself: atoms as spheres, coloured by element and sized
+  by covalent radius, inside the cell drawn from the three lattice vectors, so a
+  hexagonal or monoclinic cell draws as itself and not as a box. Drag to rotate,
+  wheel to zoom, **R** or **Reset view** to go back, **Save PNG** writes the
+  picture at the angle and size you are looking at. The drawing fills the tab and
+  follows the window as you resize or maximise it. **Periodic images** repeats the
+  cell into its 26 neighbours, dimmed and off by default. It is drawn with Qt's
+  own painter: no OpenGL, no extra package.
 - **Output** is the run's log, streamed as it happens.
 - **Summary** is the numbers read back out of the outputs: total energy in Ry and
   eV, per atom, SCF iterations, Fermi energy or the highest occupied and lowest
@@ -115,6 +123,24 @@ whatever it finds. PATH order alone is never trusted. Settings live in
 | DOS | `pw.x` scf, `pw.x` nscf, `dos.x` | DOS against energy |
 | PDOS | `pw.x` scf, `pw.x` nscf, `projwfc.x` | total PDOS plus the sum over atoms and orbitals |
 | Convergence | five SCF runs at 30, 40, 50, 60, 70 Ry | energy against cutoff in meV, and a table in the summary |
+
+## The View tab
+
+The cell is not assumed to be a box. The eight corners are built from the three
+lattice vectors as `i·a + j·b + k·c`, then rotated and projected
+orthographically, so whatever the input file says about the cell is what you see:
+a 60° rhombohedral primitive cell for fcc silicon, a 120° cell for wurtzite, a
+skewed one for monoclinic. Atoms are placed at `x·a + y·b + z·c` from their
+fractional coordinates, which is why the app converts every structure to
+fractional coordinates once, on loading, whatever the file held.
+
+Radii are covalent radii scaled down to a third, so elements differ in size
+without neighbours swallowing each other. Colours are Jmol's, the palette most
+people already read without a key, and the legend counts the atoms of the cell.
+
+**Save PNG** renders the same picture at the screen's own device pixel ratio, so
+the file is sharp on a HiDPI screen and identical to what is on screen, at
+whatever window size it is.
 
 ## Defaults, and why
 
