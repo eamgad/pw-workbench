@@ -2,6 +2,8 @@
 from __future__ import annotations
 import datetime, os, shlex, subprocess, threading, time
 
+CREATE_NO_WINDOW = 0x08000000
+
 class Run:
     def __init__(self, root, steps, env):
         self.root = root
@@ -50,8 +52,10 @@ class Run:
                 cmd = self.command(step["exe"])
                 self.log("$ " + " ".join(cmd))
                 with open(inp) as fin, open(out, "w") as fout:
+                    extra = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
                     self.proc = subprocess.Popen(cmd, cwd=self.root, stdin=fin,
-                                                 stdout=fout, stderr=subprocess.STDOUT)
+                                                 stdout=fout, stderr=subprocess.STDOUT,
+                                                 **extra)
                     self.proc.wait()
                 code = self.proc.returncode
                 self.log("%s exited with %d" % (step["name"], code))

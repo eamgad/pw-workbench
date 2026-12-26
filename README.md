@@ -1,4 +1,4 @@
-# PW Workbench 0.2.1
+# PW Workbench 0.2.2
 
 A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
 DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
@@ -47,6 +47,14 @@ WSL 2:
    folder is read there too, so paths are the Linux ones
    (`/usr/share/espresso/pseudo`, `~/q-e/pseudo`).
 
+A native Windows Quantum ESPRESSO works too, without WSL. Unpack it, then in the
+app open **Programs and folders** and press **Find in a folder…**, pointing at the
+folder you unpacked: it takes `bin\pw.exe`, `bin\bands.exe`, `bin\dos.exe`,
+`bin\projwfc.exe`, the `mpiexec` that came with it and a `pseudo` folder if there
+is one, then reads the version out of the binary. On Windows the programs are
+`pw.exe` and friends, not `pw.x`; the app looks for the right name on each
+platform and shows the one it chose in the header.
+
 By hand it is the same thing: set **Launch through** to `wsl.exe -d <distro> --`
 and the program paths to the Linux paths inside that distribution. Run folders
 stay on the Windows side; WSL starts in that folder, so the inputs' relative
@@ -60,7 +68,8 @@ that `pw.x` went with it.
 - **Quantum ESPRESSO.** `pw.x` for every job; `bands.x` for Bands, `dos.x` for
   DOS, `projwfc.x` for PDOS. 6.7 or newer; the inputs it writes are 7.x shapes.
 - **Linux:** Python 3.9 or newer. The setup script brings Qt and matplotlib.
-- **Windows:** nothing but the exe.
+- **Windows:** nothing but the exe, plus Quantum ESPRESSO itself, either native
+  or inside WSL 2.
 
 ## The window
 

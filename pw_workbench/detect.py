@@ -2,7 +2,18 @@
 from __future__ import annotations
 import glob, os, re, shlex, shutil, subprocess
 
-NAMES = ("pw.x", "bands.x", "dos.x", "projwfc.x")
+# The names the rest of the app uses, and the file each one is on this platform.
+CANON = ("pw.x", "bands.x", "dos.x", "projwfc.x")
+
+
+def exe_suffix():
+    return ".exe" if os.name == "nt" else ".x"
+
+
+def exe_filename(canon, suffix=None):
+    """'pw.x' -> 'pw.exe' on Windows, 'pw.x' everywhere else."""
+    s = exe_suffix() if suffix is None else suffix
+    return canon.split(".")[0] + s
 
 def _candidates():
     home = os.path.expanduser("~")
@@ -21,11 +32,29 @@ def search_order():
     distribution package: the archive's 6.7 is older than anything a user
     compiled, and on this user's machine it is also broken."""
     home = os.path.expanduser("~")
-    dirs = [os.path.join(home, "q-e", "bin")]
+    dirs = []
+    if os.name == "nt":
+        # a Windows Quantum ESPRESSO unpacked into Program Files, LocalAppData
+        # or the home folder, with its executables in <root>\bin
+        bases = [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
+                 os.environ.get("LOCALAPPDATA"), home]
+        for base in bases:
+            if not base:
+                continue
+            for pattern in ("*uantum*", "q-e*", "qe-*", "espresso*", "QE*"):
+                for root in sorted(glob.glob(os.path.join(base, pattern))):
+                    dirs += [os.path.join(root, "bin"), root]
+        dirs += [os.path.join(home, "q-e", "bin"), os.path.join(home, "q-e")]
+    dirs += [os.path.join(home, "q-e", "bin")]
     dirs += sorted(glob.glob(os.path.join(home, "q-e*", "bin")))
     dirs += sorted(glob.glob(os.path.join(home, "espresso*", "bin")))
-    dirs += ["/usr/local/bin", "/opt/bin"]
-    return dirs
+    if os.name != "nt":
+        dirs += ["/usr/local/bin", "/opt/bin"]
+    seen, out = set(), []
+    for d in dirs:
+        if d and d not in seen:
+            seen.add(d); out.append(d)
+    return out
 
 def find_binaries(settings=None):
     """Explicit settings first, then home builds, then PATH, then the system."""
@@ -40,9 +69,9 @@ def find_binaries(settings=None):
             if v:
                 found[name] = v
         return found
-    for key, name in (("pw","pw.x"), ("bands","bands.x"), ("dos","dos.x"), ("projwfc","projwfc.x")):
+    for key, name in (("pw", "pw.x"), ("bands", "bands.x"), ("dos", "dos.x"), ("projwfc", "projwfc.x")):
         chosen = (settings.get(key) or "").strip()
-        if chosen and os.path.isfile(chosen) and os.access(chosen, os.X_OK):
+        if chosen and os.path.isfile(chosen):
             found[name] = chosen
     # siblings of an explicitly chosen binary come from the same directory
     extra = []
@@ -50,24 +79,71 @@ def find_binaries(settings=None):
         v = (settings.get(key) or "").strip()
         if v and os.path.dirname(v) and os.path.dirname(v) not in extra:
             extra.append(os.path.dirname(v))
-    for name in NAMES:
-        if found.get(name): continue
+    for name in CANON:
+        if found.get(name):
+            continue
+        filename = exe_filename(name)
         for r in extra + search_order():
-            cand = os.path.join(r, name)
-            if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            cand = os.path.join(r, filename)
+            if os.path.isfile(cand):
                 found[name] = cand; break
         if not found.get(name):
-            found[name] = shutil.which(name)
+            found[name] = shutil.which(filename)
     return found
 
+
+def scan_folder(directory, suffix=None):
+    """Take every program from a folder the user pointed at.
+
+    A Windows Quantum ESPRESSO unpacks to <root>\bin\pw.exe beside its runtime
+    DLLs and often its own mpiexec, so the folder itself and its bin/ are both
+    searched, one level of subfolders included."""
+    out = {}
+    if not directory or not os.path.isdir(directory):
+        return out
+    dirs = [directory]
+    for sub in ("bin", "Bin", "BIN"):
+        dirs.append(os.path.join(directory, sub))
+    dirs += sorted(glob.glob(os.path.join(directory, "*", "bin")))
+    for canon in CANON:
+        filename = exe_filename(canon, suffix)
+        for d in dirs:
+            cand = os.path.join(d, filename)
+            if os.path.isfile(cand):
+                out[canon] = cand
+                break
+    names = (["mpiexec.exe", "mpirun.exe", "mpiexec", "mpirun"] if os.name == "nt"
+             else ["mpiexec", "mpirun", "mpiexec.exe", "mpirun.exe"])
+    for name in names:
+        for d in dirs:
+            cand = os.path.join(d, name)
+            if os.path.isfile(cand):
+                out.setdefault("mpirun", cand)
+                break
+    for sub in ("pseudo", "pseudos", "Pseudo", "PP"):
+        d = os.path.join(directory, sub)
+        if os.path.isdir(d) and list_pseudos(d):
+            out["pseudo_dir"] = d
+            break
+    return out
+
 VERSION_RE = re.compile(r"Program\s+\w+\s+v\.([0-9][^\s]*)", re.I)
+
+CREATE_NO_WINDOW = 0x08000000
+
+
+def quiet_kwargs():
+    """Keep a console window from flashing up for every child on Windows."""
+    return {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
+
 
 def probe_version(binary, timeout=25, wrapper=""):
     """Run the binary with empty input and read its banner."""
     if not binary: return None
     cmd = shlex.split(wrapper) + [binary] if (wrapper or "").strip() else [binary]
     try:
-        r = subprocess.run(cmd, input="", capture_output=True, text=True, timeout=timeout)
+        r = subprocess.run(cmd, input="", capture_output=True, text=True, timeout=timeout,
+                           **quiet_kwargs())
         text = (r.stdout or "") + (r.stderr or "")
     except Exception:
         return None
@@ -84,6 +160,28 @@ def cores():
         return os.cpu_count() or 1
 
 def total_memory_bytes():
+    """Physical memory, on either platform, without a third-party module."""
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MemoryStatus(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            status = _MemoryStatus()
+            status.dwLength = ctypes.sizeof(_MemoryStatus)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+                return int(status.ullTotalPhys)
+        except Exception:
+            pass
+        return 0
     try:
         with open("/proc/meminfo") as fh:
             for line in fh:
@@ -115,7 +213,14 @@ def pseudo_dirs():
              "/usr/share/espresso/pseudo",
              os.path.join(home, "q-e", "pseudo"),
              os.path.join(home, "espresso", "pseudo")]
-    return [c for c in cands if os.path.isdir(c)]
+    for d in search_order():
+        cands.append(os.path.join(d, "pseudo"))
+        cands.append(os.path.join(os.path.dirname(d), "pseudo"))
+    out, seen = [], set()
+    for c in cands:
+        if c and c not in seen and os.path.isdir(c):
+            seen.add(c); out.append(c)
+    return out
 
 def list_pseudos(directory, wrapper=""):
     """The .upf files in a folder. With a wrapper (WSL) the folder is read on

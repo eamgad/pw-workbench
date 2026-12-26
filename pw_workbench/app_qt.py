@@ -7,7 +7,7 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtGui import QFont, QGuiApplication, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QGroupBox, QLineEdit, QPushButton, QComboBox, QSpinBox, QLabel, QTabWidget,
@@ -44,7 +44,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("PW Workbench %s" % __version__)
-        self.resize(1300, 840)
+        self._size_to_screen()
         self.settings = settings.load()
         self.env = detect.environment(self.settings)
         self.structure = None
@@ -61,6 +61,23 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._poll)
 
     # ---------------- construction ------------------------------------
+    def _size_to_screen(self):
+        """Open centred, at a size that fits the screen it opens on."""
+        screen = QGuiApplication.primaryScreen()
+        area = screen.availableGeometry() if screen else None
+        if area is None:
+            self.resize(1300, 840)
+            return
+        min_w = min(900, max(640, int(area.width() * 0.80)))
+        min_h = min(600, max(480, int(area.height() * 0.80)))
+        self.setMinimumSize(min_w, min_h)
+        width = min(1300, max(min_w, int(area.width() * 0.92)))
+        height = min(860, max(min_h, int(area.height() * 0.90)))
+        self.resize(width, height)
+        x = area.x() + max(0, (area.width() - width) // 2)
+        y = area.y() + max(0, (area.height() - height) // 2)
+        self.move(x, y)
+
     def _build(self):
         central = QWidget()
         v = QVBoxLayout(central)
@@ -70,27 +87,45 @@ class MainWindow(QMainWindow):
 
         split = QSplitter(Qt.Horizontal)
         split.setChildrenCollapsible(False)
+        split.setHandleWidth(6)
+
+        form = QWidget()
+        fv = QVBoxLayout(form)
+        fv.setContentsMargins(12, 12, 12, 12)
+        fv.setSpacing(10)
+        fv.addWidget(self._structure_box())
+        fv.addWidget(self._calc_box())
+        fv.addWidget(self._programs_box())
+        fv.addStretch(1)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(form)
+
         left = QWidget()
         lv = QVBoxLayout(left)
-        lv.setContentsMargins(12, 12, 12, 12)
-        lv.setSpacing(10)
-        lv.addWidget(self._structure_box())
-        lv.addWidget(self._calc_box())
-        lv.addWidget(self._programs_box())
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(0)
+        lv.addWidget(scroll, 1)
+
+        footer = QWidget()
+        fl = QVBoxLayout(footer)
+        fl.setContentsMargins(12, 8, 12, 10)
+        fl.setSpacing(8)
         self.estimate_label = QLabel("")
         self.estimate_label.setWordWrap(True)
         self.estimate_label.setStyleSheet("color:#555;")
-        lv.addWidget(self.estimate_label)
-        lv.addWidget(self._buttons())
-        lv.addStretch(1)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(left)
-        scroll.setMinimumWidth(370)
-        scroll.setMaximumWidth(460)
-        split.addWidget(scroll)
+        fl.addWidget(self.estimate_label)
+        fl.addWidget(self._buttons())
+        lv.addWidget(footer, 0)
 
+        left.setMinimumWidth(360)
+        left.setMaximumWidth(520)
+        split.addWidget(left)
         split.addWidget(self._tabs())
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
         split.setSizes([400, 900])
         v.addWidget(split, 1)
         self.setCentralWidget(central)
@@ -109,6 +144,7 @@ class MainWindow(QMainWindow):
         title.setFont(tf)
         self.env_label = QLabel("")
         self.env_label.setFont(mono_font(8))
+        self.env_label.setWordWrap(True)
         self.env_label.setStyleSheet("color:#444;")
         self.env_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(title)
@@ -225,6 +261,11 @@ class MainWindow(QMainWindow):
         row.addWidget(e, 1)
 
         bb = QHBoxLayout()
+        folder = QPushButton("Find in a folder…")
+        folder.setToolTip("Point at a Quantum ESPRESSO folder and take every program in it, "
+                          "including a Windows bin\\ folder")
+        folder.clicked.connect(self._find_in_folder)
+        bb.addWidget(folder)
         det = QPushButton("Detect again")
         det.setToolTip("Forget these paths and search this machine again")
         det.clicked.connect(self._detect_again)
@@ -314,10 +355,12 @@ class MainWindow(QMainWindow):
         pw = b.get("pw.x") or "not found"
         np_ = self.settings.get("np") or min(14, self.env["cores"])
         n = self.env["cores"]
+        mem = self.env["memory_bytes"]
+        mem_text = ("%.0f GB" % (mem / 2 ** 30)) if mem else "memory unknown"
         bits = ["Quantum ESPRESSO %s" % (self.env.get("version") or "unknown"),
                 "pw.x: %s" % pw,
                 "%d core%s" % (n, "" if n == 1 else "s"),
-                "%.0f GB" % (self.env["memory_bytes"] / 2 ** 30),
+                mem_text,
                 "mpirun: %s -np %d" % (self.env.get("mpirun") or "not found", np_)]
         if self.env.get("wrapper"):
             bits.insert(0, "through %s" % self.env["wrapper"])
@@ -356,6 +399,32 @@ class MainWindow(QMainWindow):
         if self.structure:
             self._rebuild()
 
+    def _find_in_folder(self):
+        directory = QFileDialog.getExistingDirectory(
+            self, "Choose the Quantum ESPRESSO folder", "")
+        if not directory:
+            return
+        found = detect.scan_folder(directory)
+        if not found.get("pw.x"):
+            QMessageBox.warning(self, "No Quantum ESPRESSO there",
+                                "No %s in\n%s\nor in its bin folder.\n\n"
+                                "Point at the folder that holds %s."
+                                % (detect.exe_filename("pw.x"), directory,
+                                   detect.exe_filename("pw.x")))
+            return
+        mapping = {"pw.x": "pw", "bands.x": "bands", "dos.x": "dos",
+                   "projwfc.x": "projwfc", "mpirun": "mpirun", "pseudo_dir": "pseudo_dir"}
+        for key, value in found.items():
+            if key in mapping:
+                self.settings[mapping[key]] = value
+        settings.save(self.settings)
+        self.env = detect.environment(self.settings)
+        self._fill_programs()
+        self._refresh_header()
+        if self.structure:
+            self._rebuild()
+        self.statusBar().showMessage("Found in %s: %s" % (directory, ", ".join(sorted(found))))
+
     def _detect_again(self):
         for k in ("pw", "bands", "dos", "projwfc", "mpirun"):
             self.settings[k] = ""
@@ -363,8 +432,11 @@ class MainWindow(QMainWindow):
         self.env = detect.environment(self.settings)
         self._fill_programs()
         self._refresh_header()
-        self.statusBar().showMessage("Searched this machine again: pw.x is %s"
-                                     % (self.env["binaries"].get("pw.x") or "not found"))
+        found = self.env["binaries"].get("pw.x")
+        self.statusBar().showMessage(
+            "Searched this machine again: pw.x is %s" % found if found else
+            "Searched this machine again: no %s found. Use Find in a folder to point at it."
+            % detect.exe_filename("pw.x"))
         if self.structure:
             self._rebuild()
 
