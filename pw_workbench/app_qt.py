@@ -30,7 +30,7 @@ from .structure import (VALENCE, read_xyz, bravais, cell_volume, default_k_grid,
 
 TAB_INPUT, TAB_VIEW, TAB_OUTPUT, TAB_SUMMARY, TAB_PLOT = range(5)
 
-JOB_ORDER = [("scf", "SCF"), ("relax", "Relax"), ("bands", "Bands"),
+JOB_ORDER = [("scf", "SCF"), ("relax", "Relax"), ("vcr", "VC-Relax"), ("bands", "Bands"),
              ("dos", "DOS"), ("pdos", "PDOS"), ("conv", "Convergence")]
 
 def mono_font(size=9):
@@ -439,6 +439,7 @@ class MainWindow(QMainWindow):
     def _calc_box(self):
         box = QGroupBox("Calculation")
         form = QFormLayout(box)
+        self.calc_form = form
         form.setLabelAlignment(Qt.AlignLeft)
         self.job_combo = QComboBox()
         for key, label in JOB_ORDER:
@@ -471,7 +472,26 @@ class MainWindow(QMainWindow):
         form.addRow("Cores (-np)", self.np_spin)
         self.path_spin = QSpinBox(); self.path_spin.setRange(5, 200); self.path_spin.setSingleStep(5)
         form.addRow("Path points", self.path_spin)
+        self.dofree_combo = QComboBox()
+        for key, label in (("all", "all (lengths and angles)"),
+                           ("ibrav", "ibrav (keep the crystal system)"),
+                           ("xyz", "xyz (lengths only)"),
+                           ("2D", "2D (in-plane only)")):
+            self.dofree_combo.addItem(label, key)
+        self.press_edit = QLineEdit("0.0")
+        self.press_edit.setToolTip("External pressure in kbar; 0.0 is the equilibrium cell")
+        form.addRow("Cell degrees", self.dofree_combo)
+        form.addRow("Pressure (kbar)", self.press_edit)
+        self._show_cell_controls(self.job == "vcr")
         return box
+
+    def _show_cell_controls(self, on):
+        """The &CELL controls belong to vc-relax and nothing else."""
+        for widget in (self.dofree_combo, self.press_edit):
+            widget.setVisible(on)
+            label = self.calc_form.labelForField(widget)
+            if label is not None:
+                label.setVisible(on)
 
     def _programs_box(self):
         outer = QWidget()
@@ -625,10 +645,27 @@ class MainWindow(QMainWindow):
         self.output_view.setMaximumBlockCount(20000)
         self.tabs.addTab(self.output_view, "Output")
 
+        summary_page = QWidget()
+        sv = QVBoxLayout(summary_page)
+        sv.setContentsMargins(6, 6, 6, 6)
+        sv.setSpacing(6)
+        relaxed_bar = QHBoxLayout()
+        self.use_relaxed_btn = QPushButton("Use the relaxed cell")
+        self.use_relaxed_btn.setToolTip("Put the cell this vc-relax ended with into Structure")
+        self.use_relaxed_btn.clicked.connect(self._use_relaxed_cell)
+        self.save_relaxed_btn = QPushButton("Save the relaxed cell…")
+        self.save_relaxed_btn.setToolTip("Write the relaxed cell as an xyz file with its Lattice line")
+        self.save_relaxed_btn.clicked.connect(self._save_relaxed_cell)
+        for button in (self.use_relaxed_btn, self.save_relaxed_btn):
+            button.setVisible(False)
+            relaxed_bar.addWidget(button)
+        relaxed_bar.addStretch(1)
+        sv.addLayout(relaxed_bar)
         self.summary_view = QPlainTextEdit()
         self.summary_view.setReadOnly(True)
         self.summary_view.setFont(mono_font(9))
-        self.tabs.addTab(self.summary_view, "Summary")
+        sv.addWidget(self.summary_view, 1)
+        self.tabs.addTab(summary_page, "Summary")
 
         self.figure = Figure(figsize=(7, 4.6), dpi=100)
         self.figure.patch.set_facecolor("white")
@@ -1020,10 +1057,13 @@ class MainWindow(QMainWindow):
             "lattice": st["lattice"],
             "path_labels": path[0] if path else [], "path_points": path[1] if path else [],
             "path_npts": 30, "conv_cutoffs": [30, 40, 50, 60, 70],
+            "cell_dofree": "all", "press": 0.0,
         }
 
     def _fill_form(self):
         p = self.params
+        self.dofree_combo.setCurrentIndex(max(0, self.dofree_combo.findData(p.get("cell_dofree") or "all")))
+        self.press_edit.setText("%g" % float(p.get("press") or 0.0))
         self.w["prefix"].setText(p.get("prefix", "pw"))
         self.w["pseudo_dir"].setText(p.get("pseudo_dir", ""))
         self.w["ecutwfc"].setText(str(p.get("ecutwfc", "")))
@@ -1055,6 +1095,8 @@ class MainWindow(QMainWindow):
             p["nk"] = [s.value() for s in self.k]
             p["occupations"] = self.occ_combo.currentData() or "fixed"
             p["path_npts"] = self.path_spin.value()
+            p["cell_dofree"] = self.dofree_combo.currentData() or "all"
+            p["press"] = float(self.press_edit.text() or 0.0)
         except (TypeError, ValueError):
             pass
         if self.settings.get("np") != self.np_spin.value():
@@ -1099,6 +1141,7 @@ class MainWindow(QMainWindow):
 
     def _on_job_changed(self, index):
         self.job = self.job_combo.itemData(index) or "scf"
+        self._show_cell_controls(self.job == "vcr")
         self._rebuild()
 
     def _on_step_changed(self, index):
@@ -1130,6 +1173,9 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Cannot write this input",
                                     self.input_view.toPlainText()[:800])
             return
+        self.run_cell_before = [list(row) for row in self.structure["cell"]]
+        self.use_relaxed_btn.setVisible(False)
+        self.save_relaxed_btn.setVisible(False)
         root = self.settings.get("run_root") or os.path.join(os.path.expanduser("~"),
                                                              "pw-workbench", "runs")
         try:
@@ -1235,6 +1281,9 @@ class MainWindow(QMainWindow):
         self.run_btn.setToolTip("")
         self.busy.setVisible(False)
         self.summary_view.setPlainText("\n".join(self._summary_rows()))
+        relaxed = self.job == "vcr" and self._relaxed_structure() is not None
+        self.use_relaxed_btn.setVisible(relaxed)
+        self.save_relaxed_btn.setVisible(relaxed)
         self._plot()
         took = self._clock(time.monotonic() - self.run_started) if self.run_started else "00:00"
         if self.run.status == "done":
@@ -1262,7 +1311,8 @@ class MainWindow(QMainWindow):
         return summary.rows(steps, job=self.job,
                             conv_cutoffs=self.params.get("conv_cutoffs"),
                             natoms=len(self.structure["atoms"]) if self.structure else None,
-                            header=header)
+                            header=header,
+                            cell_before=getattr(self, "run_cell_before", None))
 
     # ---------------- find ---------------------------------------------
     def _find_bars(self):
@@ -1307,6 +1357,67 @@ class MainWindow(QMainWindow):
             if other is not bar and other.isVisible():
                 other.close_find()
         bar.open_find()
+
+    # ---------------- the cell a vc-relax ended with --------------------
+    def _relaxed_structure(self):
+        """The cell the last vc-relax run ended with, as a structure, or None."""
+        if not self.run or self.job != "vcr":
+            return None
+        text = ""
+        for _name, info in (self.run.results or {}).items():
+            try:
+                with open(info["out"], encoding="utf-8", errors="replace") as fh:
+                    text += fh.read()
+            except OSError:
+                pass
+        final = parse.parse_final_cell(text)
+        if not final or not final.get("atoms"):
+            return None
+        st = {"cell": final["cell"], "atoms": final["atoms"],
+              "path": (self.structure or {}).get("path") or "",
+              "comment": "the cell this vc-relax ended with"}
+        st["lattice"] = bravais(st["cell"])
+        st["volume"] = cell_volume(st["cell"])
+        return st
+
+    def _use_relaxed_cell(self):
+        st = self._relaxed_structure()
+        if not st:
+            self.statusBar().showMessage("No relaxed cell to use: this run printed no final coordinates.")
+            return
+        self._apply_edit(st, "relaxed cell from the vc-relax run · %d atoms" % len(st["atoms"]))
+        from .structure import params_from_cell as _params
+        a, b, c, al, be, ga = _params(st["cell"])
+        self.statusBar().showMessage(
+            "Structure now holds the relaxed cell: a b c = %.4f %.4f %.4f Å, angles %.2f %.2f %.2f, "
+            "k-grid %s. Your file is untouched."
+            % (a, b, c, al, be, ga, " ".join(str(v) for v in self.params["nk"])))
+
+    def _save_relaxed_cell(self):
+        st = self._relaxed_structure()
+        if not st:
+            self.statusBar().showMessage("No relaxed cell to save: this run printed no final coordinates.")
+            return
+        default = os.path.join(self.run.root if self.run else ".",
+                               "%s_relaxed.xyz" % (self.params.get("prefix") or "pw"))
+        path, _ = QFileDialog.getSaveFileName(self, "Save the relaxed cell", default,
+                                              "xyz files (*.xyz);;All files (*)")
+        if not path:
+            return
+        cell = st["cell"]
+        lines = ["%d" % len(st["atoms"]),
+                 'Lattice="%s" Properties=species:S:1:pos:R:3 relaxed by PW Workbench vc-relax'
+                 % " ".join("%.9f" % v for row in cell for v in row)]
+        for sym, x, y, z in st["atoms"]:
+            cart = [x * cell[0][i] + y * cell[1][i] + z * cell[2][i] for i in range(3)]
+            lines.append("%-2s %.9f %.9f %.9f" % (sym, cart[0], cart[1], cart[2]))
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+        except OSError as exc:
+            QMessageBox.critical(self, "Cannot write that file", str(exc))
+            return
+        self.statusBar().showMessage("Saved the relaxed cell to %s" % path)
 
     # ---------------- the primitive cell --------------------------------
     def _apply_edit(self, new_structure, note, tot_charge=0, tot_charge_note=""):

@@ -5,6 +5,7 @@ from . import inputs
 JOBS = {
  "scf":    {"label": "SCF",         "steps": ["scf"]},
  "relax":  {"label": "Relax",       "steps": ["relax"]},
+ "vcr":    {"label": "VC-Relax",    "steps": ["vcr"]},
  "bands":  {"label": "Bands",       "steps": ["scf", "bands", "bands.x"]},
  "dos":    {"label": "DOS",         "steps": ["scf", "nscf", "dos.x"]},
  "pdos":   {"label": "PDOS",        "steps": ["scf", "nscf", "projwfc.x"]},
@@ -21,6 +22,8 @@ def build(st, p, job):
             steps.append({"name": name, "input": inputs.scf(st, p, "scf"), "exe": "pw.x"})
         elif step == "relax":
             steps.append({"name": name, "input": inputs.scf(st, p, "relax"), "exe": "pw.x"})
+        elif step == "vcr":
+            steps.append({"name": name, "input": inputs.vc_relax(st, p), "exe": "pw.x"})
         elif step == "nscf":
             steps.append({"name": name, "input": inputs.nscf(st, p), "exe": "pw.x"})
         elif step == "bands":

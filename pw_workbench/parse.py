@@ -81,6 +81,69 @@ def parse_out(text):
     m = re.search(r"%%%%%%\s*\n.*?Error in routine\s+(\S+)", text, re.S)
     return r
 
+def parse_final_cell(text):
+    """The relaxed cell and atoms from the 'Begin final coordinates' block.
+
+    Returns {"cell": [[...]], "atoms": [(sym, x, y, z)] (fractional), "volume_ang3": float}
+    or None when the run printed no such block.
+    """
+    block = re.search(r"Begin final coordinates(.*?)End final coordinates", text, re.S)
+    if not block:
+        return None
+    body = block.group(1)
+    out = {}
+    m = re.search(r"new unit-cell volume\s*=\s*(%s)\s*a\.u\.\^3\s*\(\s*(%s)\s*Angstrom\^3" % (NUM, NUM), body)
+    if m:
+        out["volume_ang3"] = _f(m.group(2))
+    cell = re.search(r"CELL_PARAMETERS[^\n]*\n((?:\s*%s\s+%s\s+%s[^\n]*\n){3})" % (NUM, NUM, NUM), body)
+    if not cell:
+        return None
+    out["cell"] = [[_f(v) for v in line.split()[:3]] for line in cell.group(1).strip().splitlines()]
+    atoms = re.search(r"ATOMIC_POSITIONS[^\n]*\n((?:\s*\w+[^\n]*\n)+)", body)
+    if atoms:
+        rows = []
+        for line in atoms.group(1).strip().splitlines():
+            parts = line.split()
+            if len(parts) >= 4:
+                try:
+                    rows.append((parts[0], _f(parts[1]), _f(parts[2]), _f(parts[3])))
+                except ValueError:
+                    pass
+        crystal = "ATOMIC_POSITIONS (crystal)" in body or "ATOMIC_POSITIONS crystal" in body
+        if rows and not crystal:              # written in angstrom: make it fractional
+            inv = _inverse(out["cell"])
+            rows = [(sym, *[sum(inv[i][j] * (x, y, z)[j] for j in range(3)) for i in range(3)])
+                    for sym, x, y, z in rows]
+        out["atoms"] = rows
+    return out
+
+
+def _inverse(m):
+    det = (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1])
+           - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+           + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
+    out = [[0.0] * 3 for _ in range(3)]
+    for i in range(3):
+        for j in range(3):
+            minor = [[m[r][c] for c in range(3) if c != j] for r in range(3) if r != i]
+            out[j][i] = ((-1) ** (i + j)) * (minor[0][0] * minor[1][1] - minor[0][1] * minor[1][0]) / det
+    return out
+
+
+def parse_stress(text):
+    """The last total stress block: 3x3 in kbar, the 3x3 in Ry/bohr^3, and P."""
+    blocks = list(re.finditer(
+        r"total\s+stress\s+\(Ry/bohr\*\*3\)\s+\(kbar\)\s+P=\s*(%s)\s*\n"
+        r"((?:\s*%s\s+%s\s+%s\s+%s\s+%s\s+%s[^\n]*\n){3})" % (NUM, NUM, NUM, NUM, NUM, NUM, NUM), text))
+    if not blocks:
+        return None
+    last = blocks[-1]
+    rows = [[_f(v) for v in line.split()[:6]] for line in last.group(2).strip().splitlines()]
+    return {"pressure_kbar": _f(last.group(1)),
+            "kbar": [[r[3], r[4], r[5]] for r in rows],
+            "ry_bohr3": [[r[0], r[1], r[2]] for r in rows]}
+
+
 def parse_bands(path):
     """bands.x filband.gnu: one block per band, 'x energy' lines, energies in eV."""
     bands, cur = [], []

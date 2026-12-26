@@ -1,0 +1,97 @@
+     Program PWSCF v.7.6 starts on 26Dec2026 at 23:10: 1
+
+     This program is part of the open-source Quantum ESPRESSO suite
+     for quantum simulation of materials; please cite
+         "P. Giannozzi et al., J. Phys.:Condens. Matter 21 395502 (2009);
+          URL http://www.quantum-espresso.org",
+     in publications or other web pages that use it.
+
+     Reading input from stdin
+
+     lattice parameter (alat)  =      10.2550  a.u.
+     unit-cell volume          =    1070.9895 a.u.^3 (   160.1 Angstrom^3 )
+     number of atoms/cell      =            8
+     number of atomic types    =            1
+     number of k points=     20  Marzari-Vanderbilt cold smearing, width (Ry)=  0.0100
+     number of Kohn-Sham states=           20
+     kinetic-energy cutoff     =      40.0000  Ry
+     charge density cutoff     =     320.0000  Ry
+     number of plane waves =       4615
+
+     Estimated total dynamical RAM >     4.20 GB
+
+     End of self-consistent calculation
+
+!    total energy              =     -63.41222002 Ry
+     estimated scf accuracy    <          1.1E-09 Ry
+
+     convergence has been achieved in   8 iterations
+
+     Forces acting on atoms (cartesian axes, Ry/au):
+
+     atom    1 type  1   force =    -0.00213400    0.00000000    0.00000000
+     atom    2 type  1   force =     0.00213400    0.00000000    0.00000000
+
+     Total force =     0.004268     Total SCF correction =     0.000081
+
+     Computing stress (Cartesian axis) and pressure
+
+          total   stress  (Ry/bohr**3)                   (kbar)     P=     -2.71
+  -0.00001842  0.00000000  0.00000000        -2.71      0.00      0.00
+   0.00000000 -0.00001842  0.00000000         0.00     -2.71      0.00
+   0.00000000  0.00000000 -0.00001842         0.00      0.00     -2.71
+
+     total cpu time spent up to now is       42.1 secs
+
+     End of self-consistent calculation
+
+!    total energy              =     -63.41581404 Ry
+     estimated scf accuracy    <          2.4E-10 Ry
+
+     convergence has been achieved in   5 iterations
+
+     Forces acting on atoms (cartesian axes, Ry/au):
+
+     atom    1 type  1   force =    -0.00004100    0.00000000    0.00000000
+     atom    2 type  1   force =     0.00004100    0.00000000    0.00000000
+
+     Total force =     0.000082     Total SCF correction =     0.000002
+
+     Computing stress (Cartesian axis) and pressure
+
+          total   stress  (Ry/bohr**3)                   (kbar)     P=     -0.31
+  -0.00000211  0.00000000  0.00000000        -0.31      0.00      0.00
+   0.00000000 -0.00000211  0.00000000         0.00     -0.31      0.00
+   0.00000000  0.00000000 -0.00000211         0.00      0.00     -0.31
+
+     total cpu time spent up to now is       71.4 secs
+
+     bfgs converged in   3 scf cycles and   2 bfgs steps
+     (criteria: energy <  1.0E-04 Ry, force <  1.0E-03 Ry/Bohr, cell <  5.0E-02 kbar)
+
+     End of BFGS Geometry Optimization
+
+     Final energy   =     -63.41603118 Ry
+     Begin final coordinates
+     new unit-cell volume =   1053.5538 a.u.^3 (   157.55 Angstrom^3 )
+
+CELL_PARAMETERS (angstrom)
+     5.401200000    0.000000000    0.000000000
+     0.000000000    5.401200000    0.000000000
+     0.000000000    0.000000000    5.401200000
+
+ATOMIC_POSITIONS (angstrom)
+Si          0.000000000    0.000000000    0.000000000
+Si          0.000000000    2.700600000    2.700600000
+Si          2.700600000    0.000000000    2.700600000
+Si          2.700600000    2.700600000    0.000000000
+Si          1.350300000    1.350300000    1.350300000
+Si          1.350300000    4.050900000    4.050900000
+Si          4.050900000    1.350300000    4.050900000
+Si          4.050900000    4.050900000    1.350300000
+     End final coordinates
+
+     Writing output data file si8.save
+
+     JOB DONE.
+     PWSCF        :      1m 11.40s CPU      1m 12.02s WALL

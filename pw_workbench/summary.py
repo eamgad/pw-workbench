@@ -6,6 +6,7 @@ display: the window asks for rows, and this module answers.
 from __future__ import annotations
 
 from . import parse
+from .structure import cell_volume, params_from_cell
 
 
 def step_rows(name, text, natoms=None):
@@ -48,6 +49,40 @@ def step_rows(name, text, natoms=None):
     return rows
 
 
+def vc_relax_rows(text, cell_before=None):
+    """What a vc-relax is actually for: where the cell ended up, and whether it converged."""
+    rows = []
+    final = parse.parse_final_cell(text)
+    stress = parse.parse_stress(text)
+    r = parse.parse_out(text)
+    if not final:
+        rows.append("  relaxed cell        none: this run printed no final coordinates")
+        rows.append("  cell relaxed        NO - treat this run as unfinished")
+        return rows
+    a, b, c, alpha, beta, gamma = params_from_cell(final["cell"])
+    rows.append("  relaxed a, b, c     %.4f  %.4f  %.4f Å" % (a, b, c))
+    rows.append("  relaxed angles      %.2f  %.2f  %.2f deg" % (alpha, beta, gamma))
+    after = cell_volume(final["cell"])
+    if cell_before:
+        before = cell_volume(cell_before)
+        change = 100.0 * (after - before) / before if before else 0.0
+        rows.append("  volume              %.2f → %.2f Å³   (%+.2f %%)" % (before, after, change))
+    else:
+        rows.append("  volume              %.2f Å³   (the cell it started from was not recorded)" % after)
+    if stress:
+        rows.append("  pressure            %+.2f kbar   (final stress)" % stress["pressure_kbar"])
+        for axis, row in zip("xyz", stress["kbar"]):
+            rows.append("  stress %s            %+8.2f %+8.2f %+8.2f kbar" % (axis, row[0], row[1], row[2]))
+    else:
+        rows.append("  pressure            not found in the output")
+    if r.get("relax_converged"):
+        rows.append("  cell relaxed        yes, %d BFGS steps" % r.get("relax_steps", 0))
+    else:
+        rows.append("  cell relaxed        NO - the cell did not converge, so the last cell")
+        rows.append("                      printed is not the answer")
+    return rows
+
+
 def convergence_rows(cutoffs, energies):
     if len(energies) < 2:
         return []
@@ -59,7 +94,7 @@ def convergence_rows(cutoffs, energies):
     return rows
 
 
-def rows(steps, job=None, conv_cutoffs=None, natoms=None, header=()):
+def rows(steps, job=None, conv_cutoffs=None, natoms=None, header=(), cell_before=None):
     """steps: [(name, output text)]. header: extra (label, value) pairs first."""
     out = []
     for label, value in header:
@@ -69,6 +104,8 @@ def rows(steps, job=None, conv_cutoffs=None, natoms=None, header=()):
     energies = []
     for name, text in steps:
         out.extend(step_rows(name, text, natoms))
+        if job == "vcr":
+            out.extend(vc_relax_rows(text, cell_before))
         if job == "conv":
             r = parse.parse_out(text)
             if "energy_ry" in r:

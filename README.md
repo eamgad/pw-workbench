@@ -1,4 +1,4 @@
-# PW Workbench 0.2.7
+# PW Workbench 0.2.8
 
 A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
 DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
@@ -153,10 +153,31 @@ whatever it finds. PATH order alone is never trusted. Settings live in
 | --- | --- | --- |
 | SCF | `pw.x` | total energy, SCF iterations, Fermi energy, forces |
 | Relax | `pw.x` (relax) | BFGS steps, final energy, forces |
+| VC-Relax | `pw.x` (vc-relax) | the relaxed cell, volume change, final stress, and whether the cell converged |
 | Bands | `pw.x` scf, `pw.x` bands, `bands.x` | band plot along the path |
 | DOS | `pw.x` scf, `pw.x` nscf, `dos.x` | DOS against energy |
 | PDOS | `pw.x` scf, `pw.x` nscf, `projwfc.x` | total PDOS plus the sum over atoms and orbitals |
 | Convergence | five SCF runs at 30, 40, 50, 60, 70 Ry | energy against cutoff in meV, and a table in the summary |
+
+## vc-relax
+
+**VC-Relax** relaxes the cell as well as the ions: `calculation = 'vc-relax'` with a
+`&CELL` namelist (`cell_dynamics = 'bfgs'`, `press` in kbar, and `cell_dofree` for
+which degrees of freedom may move — all, ibrav, xyz or 2D) and `ion_dynamics =
+'bfgs'` in `&IONS`. The two controls appear in the Calculation area only for this
+job. The cell is written out as `CELL_PARAMETERS`, so a cell that is not
+ibrav-fixed relaxes as itself.
+
+The Summary then reports what a vc-relax is for: the relaxed a, b and c in Å and
+the three angles in degrees, the volume before and after with the percentage, the
+final stress tensor and pressure, and the energy. If the run did not converge the
+cell it says so plainly rather than showing the last cell as if it were the
+answer.
+
+**Use the relaxed cell** puts the relaxed geometry into Structure, so the next job
+runs on it; **Save the relaxed cell…** writes it as an xyz file with its `Lattice`
+line, which the app reads back like any other structure. Both leave the file you
+loaded alone, and **Back to the original cell** returns to it.
 
 ## Reducing to the primitive cell
 

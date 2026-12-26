@@ -96,6 +96,26 @@ def scf(st, p, calculation="scf", fixed=()):
     lines += _kpoints_grid(p["nk"])
     return "\n".join(lines) + "\n"
 
+def vc_relax(st, p):
+    """Ions and cell together: calculation = 'vc-relax' plus a &CELL namelist."""
+    lines = _control(p, "vc-relax")
+    lines += _system(p)
+    lines += _electrons(p)
+    lines += ["&IONS",
+              "  ion_dynamics = 'bfgs'",
+              "/",
+              "&CELL",
+              "  cell_dynamics = 'bfgs'",
+              "  press         = %.4f" % float(p.get("press", 0.0)),
+              "  cell_dofree   = '%s'" % (p.get("cell_dofree") or "all"),
+              "/"]
+    lines += _species_block(st, p["pseudos"])
+    lines += _cell_block(st)
+    lines += _positions_block(st)
+    lines += _kpoints_grid(p["nk"])
+    return "\n".join(lines) + "\n"
+
+
 def nscf(st, p):
     q = dict(p); q["occupations"] = p.get("dos_method", "tetrahedra")
     lines = _control(q, "nscf")
