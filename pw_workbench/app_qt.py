@@ -23,6 +23,7 @@ from .viewer import BACKGROUNDS, CrystalView
 from .findbar import FindBar
 from .example import SI_EXAMPLE, upf_cutoffs, _inverse
 from .runner import Run, new_run_dir
+from .reduce import primitive_cell
 from .structure import read_xyz, bravais, cell_volume, params_from_cell, species
 
 TAB_INPUT, TAB_VIEW, TAB_OUTPUT, TAB_SUMMARY, TAB_PLOT = range(5)
@@ -45,6 +46,61 @@ def mono_font(size=9):
     return f
 
 
+class ReduceDialog(QDialog):
+    """What the reduction found, laid out so it can be checked rather than trusted."""
+
+    def __init__(self, before, result, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Reduce to the primitive cell")
+        self.setMinimumWidth(470)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(18, 16, 18, 12)
+        outer.setSpacing(10)
+
+        title = QLabel("The same crystal, in its primitive cell")
+        title_font = QFont()
+        title_font.setPointSize(11)
+        title_font.setBold(True)
+        title.setFont(title_font)
+        outer.addWidget(title)
+
+        rows = QFormLayout()
+        rows.setLabelAlignment(Qt.AlignRight)
+        atoms = QLabel("%d  →  %d" % (result["atoms_before"], result["atoms_after"]))
+        volume = QLabel("%.2f  →  %.2f Å³   (÷%d)"
+                        % (result["volume_before"], result["volume_after"], result["order"]))
+        tolerance = QLabel("%g in fractional coordinates" % result["tolerance"])
+        for label in (atoms, volume, tolerance):
+            label.setFont(mono_font(9))
+        rows.addRow("atoms", atoms)
+        rows.addRow("volume", volume)
+        rows.addRow("tolerance", tolerance)
+        outer.addLayout(rows)
+
+        caption = QLabel("The old cell vectors are whole-number combinations of the new ones, "
+                         "old = M · new. The determinant is the number of old cells in one new one:")
+        caption.setWordWrap(True)
+        outer.addWidget(caption)
+        matrix = QLabel("\n".join("   ".join("%3d" % v for v in row) for row in result["matrix"]))
+        matrix.setFont(mono_font(10))
+        matrix.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        outer.addWidget(matrix)
+
+        cell = QLabel("the new cell, in Å:\n" + "\n".join(
+            "   ".join("%9.6f" % v for v in row) for row in result["structure"]["cell"]))
+        cell.setFont(mono_font(9))
+        cell.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        outer.addWidget(cell)
+
+        buttons = QDialogButtonBox()
+        use = buttons.addButton("Use the primitive cell", QDialogButtonBox.AcceptRole)
+        buttons.addButton("Keep the original cell", QDialogButtonBox.RejectRole)
+        use.setDefault(True)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        outer.addWidget(buttons)
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -53,6 +109,8 @@ class MainWindow(QMainWindow):
         self.settings = settings.load()
         self.env = detect.environment(self.settings)
         self.structure = None
+        self.full_structure = None      # what was loaded, so a reduction is a view, not an edit
+        self.reduction = None
         self.params = {}
         self.steps = []
         self.run = None
@@ -204,6 +262,15 @@ class MainWindow(QMainWindow):
         ex.setFlat(True)
         ex.clicked.connect(lambda: self._load_structure(example=True))
         v.addWidget(ex)
+        self.reduce_btn = QPushButton("Reduce to primitive cell")
+        self.reduce_btn.setToolTip("Find the smallest cell that still describes this crystal")
+        self.reduce_btn.clicked.connect(self._reduce_to_primitive)
+        v.addWidget(self.reduce_btn)
+        self.undo_reduce_btn = QPushButton("Back to the original cell")
+        self.undo_reduce_btn.setToolTip("Return to the cell as it was loaded")
+        self.undo_reduce_btn.clicked.connect(self._undo_reduction)
+        self.undo_reduce_btn.setVisible(False)
+        v.addWidget(self.undo_reduce_btn)
         self.structure_label = QLabel("No structure loaded.")
         self.structure_label.setWordWrap(True)
         v.addWidget(self.structure_label)
@@ -708,6 +775,9 @@ class MainWindow(QMainWindow):
         st["lattice"] = bravais(st["cell"])
         st["volume"] = cell_volume(st["cell"])
         self.structure = st
+        self.full_structure = st
+        self.reduction = None
+        self.undo_reduce_btn.setVisible(False)
         self._apply_defaults()
         if not example:
             base = re.sub(r"[^A-Za-z0-9_]+", "_", os.path.splitext(os.path.basename(path))[0])[:24]
@@ -806,10 +876,14 @@ class MainWindow(QMainWindow):
         self.path_spin.setValue(p.get("path_npts", 30))
         st = self.structure
         if st:
-            self.structure_label.setText(
-                "%d atoms · %s · %s · %.2f Å³\n%s" % (len(st["atoms"]),
-                                                      ", ".join(species(st["atoms"])),
-                                                      st["lattice"], st["volume"], st.get("path") or ""))
+            text = ("%d atoms · %s · %s · %.2f Å³\n%s" % (len(st["atoms"]),
+                                                          ", ".join(species(st["atoms"])),
+                                                          st["lattice"], st["volume"],
+                                                          st.get("path") or ""))
+            if self.reduction:
+                text += ("\nprimitive cell: reduced from %d atoms (÷%d), same crystal"
+                         % (self.reduction["atoms_before"], self.reduction["order"]))
+            self.structure_label.setText(text)
 
     def _read_form(self):
         p = self.params
@@ -1074,6 +1148,53 @@ class MainWindow(QMainWindow):
             if other is not bar and other.isVisible():
                 other.close_find()
         bar.open_find()
+
+    # ---------------- the primitive cell --------------------------------
+    def _reduce_to_primitive(self):
+        if not self.structure:
+            self.statusBar().showMessage("Load a structure first.")
+            return
+        result, why = primitive_cell(self.structure)
+        if not result:
+            self.statusBar().showMessage(why)
+            QMessageBox.information(self, "No reduction found", why)
+            return
+        dialog = ReduceDialog(self.structure, result, self)
+        if dialog.exec() != QDialog.Accepted:
+            self.statusBar().showMessage("Kept the cell as it was.")
+            return
+        new = dict(result["structure"])
+        new["path"] = self.structure.get("path") or ""
+        new["comment"] = self.structure.get("comment") or ""
+        new["lattice"] = bravais(new["cell"])
+        new["volume"] = cell_volume(new["cell"])
+        prefix = self.params.get("prefix")      # his name for the run, not ours to change
+        self.structure = new
+        self.reduction = result
+        self._apply_defaults()
+        if prefix:
+            self.params["prefix"] = prefix
+        self._fill_form()
+        self._rebuild()
+        self.view.set_structure(new)
+        self.undo_reduce_btn.setVisible(True)
+        self.statusBar().showMessage(
+            "Primitive cell: %d atoms → %d, volume %.2f → %.2f Å³ (÷%d). The file is untouched."
+            % (result["atoms_before"], result["atoms_after"], result["volume_before"],
+               result["volume_after"], result["order"]))
+
+    def _undo_reduction(self):
+        if not self.full_structure:
+            return
+        self.structure = self.full_structure
+        self.reduction = None
+        self.undo_reduce_btn.setVisible(False)
+        self._apply_defaults()
+        self._fill_form()
+        self._rebuild()
+        self.view.set_structure(self.structure)
+        self.statusBar().showMessage("Back to the cell as it was loaded: %d atoms."
+                                     % len(self.structure["atoms"]))
 
     # ---------------- the View tab's background ------------------------
     def _current_background(self):

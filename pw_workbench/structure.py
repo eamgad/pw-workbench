@@ -82,6 +82,8 @@ def bravais(cell):
             return "cubic-F"
         if near(al,109.4712) and near(be,109.4712) and near(ga,109.4712):
             return "cubic-I"
+    if near(a,b) and near(b,c) and near(al,be) and near(be,ga) and not ang90(al):
+        return "rhombohedral"
     if near(a,b) and ang90(al) and ang90(be) and near(ga,120.0):
         return "hexagonal"
     if near(a,b) and ang90(al) and ang90(be) and ang90(ga) and not near(c,a):
