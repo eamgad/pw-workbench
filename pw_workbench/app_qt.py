@@ -30,8 +30,7 @@ from .structure import (VALENCE, read_xyz, bravais, cell_volume, default_k_grid,
 
 TAB_INPUT, TAB_VIEW, TAB_OUTPUT, TAB_SUMMARY, TAB_PLOT = range(5)
 
-JOB_ORDER = [("scf", "SCF"), ("relax", "Relax"), ("vcr", "VC-Relax"), ("bands", "Bands"),
-             ("dos", "DOS"), ("pdos", "PDOS"), ("conv", "Convergence")]
+JOB_ORDER = [(key, jobs.JOBS[key]["label"]) for key in jobs.ORDER]
 
 def mono_font(size=9):
     f = QFont("Monospace")
@@ -444,6 +443,7 @@ class MainWindow(QMainWindow):
         self.job_combo = QComboBox()
         for key, label in JOB_ORDER:
             self.job_combo.addItem(label, key)
+        self.job_combo.setCurrentIndex(max(0, self.job_combo.findData("scf")))
         self.job_combo.currentIndexChanged.connect(self._on_job_changed)
         form.addRow("Job", self.job_combo)
 

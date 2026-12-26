@@ -12,6 +12,11 @@ JOBS = {
  "conv":   {"label": "Convergence", "steps": ["scf_cut"]},
 }
 
+# The order he reads in the Job list: Relax first, then VC-Relax, then SCF, DOS,
+# Bands, and the rest. The default selection stays SCF.
+ORDER = ["relax", "vcr", "scf", "dos", "bands", "pdos", "conv"]
+
+
 def build(st, p, job):
     """Return the steps for a job: name, input text, executable."""
     steps = []

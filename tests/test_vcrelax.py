@@ -54,6 +54,10 @@ def main():
     assert steps[0]["name"] == "01_vcr", steps[0]["name"]
     assert "'vc-relax'" in steps[0]["input"]
 
+    # the order he reads in the list, and the default he gets
+    assert jobs.ORDER == ["relax", "vcr", "scf", "dos", "bands", "pdos", "conv"], jobs.ORDER
+    assert sorted(jobs.ORDER) == sorted(jobs.JOBS), "every job appears exactly once"
+
     # the existing job types are untouched
     assert jobs.JOBS["scf"]["steps"] == ["scf"]
     assert len(jobs.build(st, PARAMS, "scf")) == 1
