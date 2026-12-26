@@ -20,6 +20,7 @@ DEFAULTS = {
     "np": 0,                       # 0 = min(14, cores)
     "pseudo_dir": "",
     "run_root": os.path.join(os.path.expanduser("~"), "pw-workbench", "runs"),
+    "view_background": "#ffffff",   # the colour behind the crystal in the View tab
 }
 
 def load():

@@ -23,3 +23,5 @@ jobs:
       - run: python tests/test_detect.py
       - run: python tests/test_parse.py
       - run: python tests/test_summary.py
+      - run: python tests/test_viewer.py
+      - run: python tests/test_find.py

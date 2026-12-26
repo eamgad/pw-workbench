@@ -12,7 +12,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 try:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     from PySide6.QtWidgets import QApplication
-    from pw_workbench.viewer import CrystalView, colour_for, radius_for
+    from pw_workbench.viewer import (CrystalView, colour_for, ink_for, luminance,
+                                 radius_for, readable)
 except Exception as exc:                                    # noqa: BLE001
     print("skipped: PySide6 is not available here (%s)" % exc)
     sys.exit(0)
@@ -55,6 +56,34 @@ def main():
     colours = {image.pixel(x, y) for x in range(0, image.width(), 7)
                for y in range(0, image.height(), 7)}
     assert len(colours) > 3, "the view drew almost nothing: %d colours" % len(colours)
+
+    # the background, and ink that reads on it
+    for background in ("#ffffff", "#efefec", "#1e1e20"):
+        view.set_background(background)
+        ink = view.ink()
+        gap = abs(luminance(ink) - luminance(view.background))
+        assert gap > 0.4, (background, ink.name(), gap)
+        # every element colour has to stand out from the background too
+        for element in ("H", "C", "N", "O", "Si", "Zn", "Pb"):
+            tone = readable(colour_for(element), view.background)
+            assert abs(luminance(tone) - luminance(view.background)) >= 0.2, \
+                (element, background, tone.name())
+    assert ink_for("#ffffff") != ink_for("#1e1e20")
+
+    # the exported picture carries the background
+    view.set_background("#1e1e20")
+    image = view.render_image()
+    assert image.pixelColor(2, 2).name() == "#1e1e20", image.pixelColor(2, 2).name()
+
+    # an atom written outside the cell is drawn inside it, as QE reads it
+    wrapped = dict(HEX)
+    wrapped["atoms"] = [("Zn", 1.02, -0.01, 0.5)]
+    view.set_structure(wrapped)
+    position = view._cartesian([1.02 % 1.0, -0.01 % 1.0, 0.5])
+    inside = view._cartesian([0.02, 0.99, 0.5])
+    assert all(abs(position[i] - inside[i]) < 1e-9 for i in range(3))
+    view.set_background("#ffffff")
+    view.set_structure(HEX)
 
     # unknown elements still get a colour and a radius
     assert colour_for("Xx").isValid()

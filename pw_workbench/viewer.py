@@ -39,6 +39,9 @@ RADII = {
     "Ba": 2.15, "W": 1.62, "Pt": 1.36, "Au": 1.36, "Hg": 1.32, "Pb": 1.46, "Bi": 1.48,
 }
 
+# the three presets the View tab offers, and the ink that goes with each
+BACKGROUNDS = (("White", "#ffffff"), ("Light grey", "#efefec"), ("Dark", "#1e1e20"))
+
 MAX_IMAGES = 26
 MAX_ATOMS_DRAWN = 1200
 
@@ -49,6 +52,42 @@ def colour_for(element):
 
 def radius_for(element):
     return RADII.get(element, 1.0)
+
+
+def luminance(colour):
+    """How bright a colour is, 0 for black and 1 for white."""
+    def channel(value):
+        v = value / 255.0
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+    return (0.2126 * channel(colour.red()) + 0.7152 * channel(colour.green())
+            + 0.0722 * channel(colour.blue()))
+
+
+def readable(colour, background):
+    """The same element colour, moved until it stands out from the background.
+
+    Jmol's palette has hydrogen almost white and nitrogen almost black, so on a
+    white background hydrogen disappears and on a dark one nitrogen does. The
+    hue stays; only the lightness moves, and only as far as it has to.
+    """
+    tone = QColor(colour)
+    background = QColor(background) if not isinstance(background, QColor) else background
+    behind = luminance(background)
+    for _ in range(12):
+        if abs(luminance(tone) - behind) >= 0.22:
+            break
+        if behind < 0.5:
+            tone = tone.lighter(118)
+        else:
+            tone = tone.darker(118)
+    return tone
+
+
+def ink_for(background):
+    """Text and lines that read on this background."""
+    if not isinstance(background, QColor):
+        background = QColor(background)
+    return QColor("#2f2f2c") if luminance(background) > 0.45 else QColor("#e8e8e2")
 
 
 class CrystalView(QWidget):
@@ -65,6 +104,7 @@ class CrystalView(QWidget):
         self.pitch = 16.0
         self.zoom = 1.0
         self.show_images = False
+        self.background = QColor("#ffffff")
         self._drag_from = None
 
     # ---------- state --------------------------------------------------
@@ -75,6 +115,32 @@ class CrystalView(QWidget):
     def reset_view(self):
         self.yaw, self.pitch, self.zoom = -32.0, 16.0, 1.0
         self.update()
+
+    def set_background(self, colour):
+        self.background = QColor(colour)
+        self.update()
+
+    def is_dark(self):
+        return luminance(self.background) <= 0.45
+
+    def ink(self):
+        return ink_for(self.background)
+
+    def _blend(self, share):
+        """Ink mixed into the background: 0 is the background, 1 is the ink."""
+        ink = self.ink()
+        behind = self.background
+        return QColor(int(ink.red() * share + behind.red() * (1 - share)),
+                      int(ink.green() * share + behind.green() * (1 - share)),
+                      int(ink.blue() * share + behind.blue() * (1 - share)))
+
+    def edge_colour(self):
+        """The cell's edges: firm, but not as loud as the atoms."""
+        return self._blend(0.55)
+
+    def label_colour(self):
+        """a, b, c, and anything else that has to be read, not just seen."""
+        return self._blend(0.75)
 
     def set_images(self, on):
         self.show_images = bool(on)
@@ -123,9 +189,9 @@ class CrystalView(QWidget):
         painter.end()
 
     def _paint(self, painter, width, height):
-        painter.fillRect(QRectF(0, 0, width, height), QColor("#ffffff"))
+        painter.fillRect(QRectF(0, 0, width, height), self.background)
         if not self.structure:
-            painter.setPen(QColor("#777"))
+            painter.setPen(self.label_colour())
             painter.drawText(QRectF(0, 0, width, height), Qt.AlignCenter,
                              "Load a structure to see its cell")
             return
@@ -154,7 +220,9 @@ class CrystalView(QWidget):
             translations += [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1)
                              for k in (-1, 0, 1) if (i, j, k) != (0, 0, 0)][:MAX_IMAGES]
         for element, fx, fy, fz in self.structure["atoms"]:
-            base = self._cartesian([fx, fy, fz])
+            # an atom written just outside the cell (1.02, say) is the same atom
+            # as 0.02 by periodicity: draw it in the cell, as QE reads it
+            base = self._cartesian([fx % 1.0, fy % 1.0, fz % 1.0])
             for (i, j, k) in translations:
                 shift = [i * a[n] + j * b[n] + k * c[n] for n in range(3)]
                 pos = [base[n] + shift[n] for n in range(3)]
@@ -168,14 +236,14 @@ class CrystalView(QWidget):
 
         for depth, x, y, element in sorted(images_drawn, key=lambda item: item[0]):
             radius = max(2.0, radius_for(element) * 0.32 * scale)
-            ghost = colour_for(element)
-            ghost.setAlpha(70)
+            ghost = readable(colour_for(element), self.background)
+            ghost.setAlpha(70 if not self.is_dark() else 95)
             painter.setBrush(ghost)
             painter.setPen(Qt.NoPen)
             painter.drawEllipse(QPointF(x, y), radius, radius)
 
         # the cell itself, thin and grey, above the neighbours and below the atoms
-        painter.setPen(QPen(QColor("#9a9a94"), 1.2))
+        painter.setPen(QPen(self.edge_colour(), 1.2))
         edges = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7),
                  (0, 4), (1, 5), (2, 6), (3, 7)]
         for i, j in edges:
@@ -189,19 +257,20 @@ class CrystalView(QWidget):
         for vec, name in ((a, "a"), (b, "b"), (c, "c")):
             mid = [vec[i] * 0.5 for i in range(3)]
             x, y, _ = screen(mid)
-            painter.setPen(QColor("#7a7a74"))
+            painter.setPen(self.label_colour())
             painter.drawText(QPointF(x + 4, y - 4), name)
 
         for depth, x, y, element in sorted(home, key=lambda item: item[0]):
             radius = max(3.0, radius_for(element) * 0.32 * scale)
-            base_colour = colour_for(element)
+            base_colour = readable(colour_for(element), self.background)
             gradient = QRadialGradient(QPointF(x - radius * 0.35, y - radius * 0.35),
                                        radius * 1.35)
             gradient.setColorAt(0.0, base_colour.lighter(165))
             gradient.setColorAt(0.55, base_colour)
             gradient.setColorAt(1.0, base_colour.darker(150))
             painter.setBrush(gradient)
-            painter.setPen(QPen(base_colour.darker(185), 0.8))
+            painter.setPen(QPen(base_colour.darker(140) if not self.is_dark()
+                                else base_colour.lighter(125), 0.8))
             painter.drawEllipse(QPointF(x, y), radius, radius)
 
         self._legend(painter, width, height)
@@ -216,11 +285,12 @@ class CrystalView(QWidget):
         x = 10.0
         y = height - 10.0
         for element in sorted(counts):
-            painter.setBrush(colour_for(element))
-            painter.setPen(QPen(colour_for(element).darker(170), 0.8))
+            swatch = readable(colour_for(element), self.background)
+            painter.setBrush(swatch)
+            painter.setPen(QPen(self.edge_colour(), 0.8))
             painter.drawEllipse(QPointF(x + 5, y - 5), 5, 5)
             text = "%s %d" % (element, counts[element])
-            painter.setPen(QColor("#333"))
+            painter.setPen(self.ink())
             painter.drawText(QPointF(x + 14, y - 1), text)
             x += 18 + painter.fontMetrics().horizontalAdvance(text) + 10
 
@@ -259,7 +329,7 @@ class CrystalView(QWidget):
         image = QImage(int(self.width() * ratio), int(self.height() * ratio),
                        QImage.Format_ARGB32_Premultiplied)
         image.setDevicePixelRatio(ratio)
-        image.fill(Qt.white)
+        image.fill(self.background)
         painter = QPainter(image)
         painter.setRenderHint(QPainter.Antialiasing, True)
         painter.setRenderHint(QPainter.TextAntialiasing, True)

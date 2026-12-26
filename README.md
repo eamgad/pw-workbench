@@ -1,4 +1,4 @@
-# PW Workbench 0.2.4
+# PW Workbench 0.2.5
 
 A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
 DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
@@ -83,8 +83,11 @@ Right: five tabs.
   wheel to zoom, **R** or **Reset view** to go back, **Save PNG** writes the
   picture at the angle and size you are looking at. The drawing fills the tab and
   follows the window as you resize or maximise it. **Periodic images** repeats the
-  cell into its 26 neighbours, dimmed and off by default. It is drawn with Qt's
-  own painter: no OpenGL, no extra package.
+  cell into its 26 neighbours, dimmed and off by default. **Background** sets the
+  colour behind the cell — white, light grey, dark, or any colour you pick — and
+  the cell edges, the axis labels and the legend take their colour from it, so it
+  stays readable on all of them. The choice is remembered between sessions. It is
+  drawn with Qt's own painter: no OpenGL, no extra package.
 - **Output** is the run's log, streamed as it happens.
 - **Summary** is the numbers read back out of the outputs: total energy in Ry and
   eV, per atom, SCF iterations, Fermi energy or the highest occupied and lowest
@@ -93,6 +96,14 @@ Right: five tabs.
   and for the convergence job a table of energy against cutoff.
 - **Plot** is bands along the k-path with the Fermi level at zero, DOS or PDOS
   against energy, or the convergence curve. The toolbar saves the figure.
+
+**Ctrl+F** opens a find bar on whichever text pane has the focus — Input,
+Output or Summary. It searches as you type, Enter and Shift+Enter step forward
+and back through the matches, the bar counts them ("3 of 17", or "no matches"),
+the current match is marked in the text and scrolled to, and Esc closes it and
+puts the caret back where it was. It keeps working while a run is still writing:
+new lines do not move the match you are on and do not take the focus out of the
+search field.
 
 **Help → About**, or the About button in the header, shows the version, the
 licence, the Quantum ESPRESSO it is running against and the source link.
@@ -137,6 +148,13 @@ fractional coordinates once, on loading, whatever the file held.
 Radii are covalent radii scaled down to a third, so elements differ in size
 without neighbours swallowing each other. Colours are Jmol's, the palette most
 people already read without a key, and the legend counts the atoms of the cell.
+An atom written just outside the cell is drawn inside it, the way Quantum
+ESPRESSO reads it; the file and the input are untouched.
+
+On a dark background the same element colours are used, but any colour too close
+to the background's brightness is moved until it stands out: hydrogen is almost
+white and nitrogen almost black in Jmol's palette, so one or the other would
+vanish if the palette were used raw. The hue stays, only the lightness moves.
 
 **Save PNG** renders the same picture at the screen's own device pixel ratio, so
 the file is sharp on a HiDPI screen and identical to what is on screen, at

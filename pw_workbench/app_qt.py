@@ -7,18 +7,20 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer, qVersion
-from PySide6.QtGui import QFont, QGuiApplication, QPixmap, QTextCursor
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QKeySequence, QPixmap, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
     QGroupBox, QLineEdit, QPushButton, QComboBox, QSpinBox, QLabel, QTabWidget,
     QPlainTextEdit, QFileDialog, QMessageBox, QSplitter, QScrollArea, QToolButton,
-    QFrame, QSizePolicy, QDialog, QDialogButtonBox, QProgressBar, QCheckBox)
+    QFrame, QSizePolicy, QDialog, QDialogButtonBox, QProgressBar, QCheckBox,
+    QColorDialog)
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 
 from . import __version__, detect, estimate as est, jobs, kpath, parse, plot_qt, report, settings, summary
-from .viewer import CrystalView
+from .viewer import BACKGROUNDS, CrystalView
+from .findbar import FindBar
 from .example import SI_EXAMPLE, upf_cutoffs, _inverse
 from .runner import Run, new_run_dir
 from .structure import read_xyz, bravais, cell_volume, params_from_cell, species
@@ -59,6 +61,10 @@ class MainWindow(QMainWindow):
         self.job = "scf"
         self._build()
         self._build_menu()
+        # Ctrl+F reaches the panes wherever the focus is, even mid-run
+        self.find_shortcut = QShortcut(QKeySequence.Find, self)
+        self.find_shortcut.setContext(Qt.WindowShortcut)
+        self.find_shortcut.activated.connect(self._find)
         self._refresh_header()
         self.statusBar().showMessage("Ready. Load a structure.")
         self.timer = QTimer(self)
@@ -66,6 +72,10 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._poll)
 
     def _build_menu(self):
+        edit_menu = self.menuBar().addMenu("&Edit")
+        find = edit_menu.addAction("&Find in this text…")
+        find.setShortcut(QKeySequence.Find)
+        find.triggered.connect(self._find)
         help_menu = self.menuBar().addMenu("&Help")
         about = help_menu.addAction("About PW Workbench")
         about.triggered.connect(self.show_about)
@@ -358,6 +368,12 @@ class MainWindow(QMainWindow):
         reset.clicked.connect(lambda: self.view.reset_view())
         save = QPushButton("Save PNG…")
         save.clicked.connect(self._save_view)
+        self.bg_combo = QComboBox()
+        for name, value in BACKGROUNDS:
+            self.bg_combo.addItem(name, value)
+        self.bg_combo.addItem("Custom…", None)
+        self.bg_combo.setToolTip("The colour behind the crystal. Remembered between sessions.")
+        self.bg_combo.currentIndexChanged.connect(self._on_background_changed)
         images = QCheckBox("Periodic images")
         images.setToolTip("Draw the neighbouring cells as well")
         images.toggled.connect(lambda on: self.view.set_images(on))
@@ -365,12 +381,15 @@ class MainWindow(QMainWindow):
         hint.setStyleSheet("color:#666;")
         bar.addWidget(reset)
         bar.addWidget(save)
+        bar.addWidget(QLabel("Background"))
+        bar.addWidget(self.bg_combo)
         bar.addWidget(images)
         bar.addStretch(1)
         bar.addWidget(hint)
         vv.addLayout(bar)
         self.view = CrystalView()
         vv.addWidget(self.view, 1)
+        self._apply_background(self.settings.get("view_background") or "#ffffff")
         self.tabs.addTab(vp, "View")
 
         self.output_view = QPlainTextEdit()
@@ -964,10 +983,14 @@ class MainWindow(QMainWindow):
         except OSError:
             chunk = ""
         if chunk:
-            self.output_view.moveCursor(QTextCursor.End)
-            self.output_view.insertPlainText(chunk)
-            sb = self.output_view.verticalScrollBar()
-            sb.setValue(sb.maximum())
+            # append without touching the pane's own cursor: a find bar may be
+            # sitting on a match, and neither the caret nor the scroll may move
+            at_end = QTextCursor(self.output_view.document())
+            at_end.movePosition(QTextCursor.End)
+            at_end.insertText(chunk)
+            if not self._find_is_searching(self.output_view):
+                sb = self.output_view.verticalScrollBar()
+                sb.setValue(sb.maximum())
         if self.run.status != "running":
             self.timer.stop()
             self._finish()
@@ -1007,6 +1030,84 @@ class MainWindow(QMainWindow):
                             conv_cutoffs=self.params.get("conv_cutoffs"),
                             natoms=len(self.structure["atoms"]) if self.structure else None,
                             header=header)
+
+    # ---------------- find ---------------------------------------------
+    def _find_bars(self):
+        if not hasattr(self, "_bars"):
+            self._bars = {}
+        return self._bars
+
+    def _find_bar(self, editor):
+        bars = self._find_bars()
+        if editor not in bars:
+            bars[editor] = FindBar(editor)
+        return bars[editor]
+
+    def _find_is_searching(self, editor):
+        bar = self._find_bars().get(editor)
+        return bool(bar and bar.is_searching())
+
+    def _find_target(self):
+        """The text pane with the focus, or the current tab's text pane."""
+        focused = QApplication.focusWidget()
+        for editor in (self.input_view, self.output_view, self.summary_view):
+            if focused is editor or (focused is not None and editor.isAncestorOf(focused)):
+                return editor
+        index = self.tabs.currentIndex()
+        if index == TAB_INPUT:
+            return self.input_view
+        if index == TAB_OUTPUT:
+            return self.output_view
+        if index == TAB_SUMMARY:
+            return self.summary_view
+        return None
+
+    def _find(self):
+        editor = self._find_target()
+        if editor is None:
+            return
+        bar = self._find_bar(editor)
+        if bar.isVisible():
+            bar.refocus()
+            return
+        for other in self._find_bars().values():
+            if other is not bar and other.isVisible():
+                other.close_find()
+        bar.open_find()
+
+    # ---------------- the View tab's background ------------------------
+    def _current_background(self):
+        return QColor(self.settings.get("view_background") or "#ffffff")
+
+    def _on_background_changed(self, _index):
+        value = self.bg_combo.currentData()
+        if value is None:                      # Custom…: ask for a colour
+            colour = QColorDialog.getColor(self._current_background(), self,
+                                           "View background")
+            if not colour.isValid():
+                self._select_background(self._current_background())
+                return
+            value = colour.name()
+        self._apply_background(value, remember=True)
+
+    def _apply_background(self, value, remember=False):
+        self.view.set_background(QColor(value))
+        self.settings["view_background"] = value
+        if remember:
+            settings.save(self.settings)
+        self._select_background(QColor(value))
+
+    def _select_background(self, colour):
+        """Keep the control showing the colour that is actually behind the cell."""
+        for i in range(self.bg_combo.count()):
+            data = self.bg_combo.itemData(i)
+            if data and QColor(data) == colour:
+                break
+        else:
+            i = self.bg_combo.count() - 1      # Custom…
+        self.bg_combo.blockSignals(True)
+        self.bg_combo.setCurrentIndex(i)
+        self.bg_combo.blockSignals(False)
 
     def _save_view(self):
         if not self.structure:
