@@ -1,0 +1,21 @@
+     Program PWSCF v.7.6 starts on 26Dec2026 at 11: 2: 3
+
+     number of k points=     72  Methfessel-Paxton smearing, width (Ry)=  0.0200
+     number of Kohn-Sham states=   20
+     kinetic-energy cutoff     =      45.0000  Ry
+     charge density cutoff     =     360.0000  Ry
+     number of plane waves =      9436
+
+     End of self-consistent calculation
+
+     the Fermi energy is     8.4213 ev
+
+!    total energy              =    -113.44211877 Ry
+     estimated scf accuracy    <       3.4E-09 Ry
+
+     convergence has been achieved in  14 iterations
+
+     Total force =     0.031204     Total SCF correction =     0.000412
+
+     JOB DONE.
+     PWSCF        :     12.04s CPU     13.55s WALL

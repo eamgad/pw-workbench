@@ -1,0 +1,52 @@
+     Program PWSCF v.7.6 starts on 26Dec2026 at 10:15: 2
+
+     This program is part of the open-source Quantum ESPRESSO suite
+     for quantum simulation of materials; please cite
+         "P. Giannozzi et al., J. Phys.:Condens. Matter 21 395502 (2009);
+          URL http://www.quantum-espresso.org",
+     in publications or other web pages that use it.
+
+     Reading input from stdin
+
+     total cpu time spent up to now is        0.0 secs
+
+     number of k points=     10  Marzari-Vanderbilt cold smearing, width (Ry)=  0.0100
+                       cart. coord. in units 2pi/alat
+     number of Kohn-Sham states=   16
+     kinetic-energy cutoff     =      40.0000  Ry
+     charge density cutoff     =     320.0000  Ry
+     number of plane waves =      1153
+
+     Estimated total dynamical RAM >     1.20 GB
+
+     End of self-consistent calculation
+
+          k = 0.0000 0.0000 0.0000 (   1 PWs)   bands (ev):
+
+    -5.6818   5.9211   5.9211   5.9211   8.7772   8.7772   8.7772   8.7772
+
+     highest occupied, lowest unoccupied level (ev):     5.9211    6.6312
+
+!    total energy              =     -22.80493136 Ry
+     estimated scf accuracy    <          1.1E-09 Ry
+
+     convergence has been achieved in   9 iterations
+
+     Forces acting on atoms (cartesian axes, Ry/au):
+
+     atom    1 type  1   force =     0.00000000    0.00000000    0.00000000
+     atom    2 type  1   force =     0.00000000    0.00000000    0.00000000
+
+     Total force =     0.000000     Total SCF correction =     0.000000
+
+
+     Computing stress (Cartesian axis) and pressure
+
+          total   stress  (Ry/bohr**3)                   (kbar)     P=       44.02
+   0.00029923   0.00000000   0.00000000         44.02      0.00      0.00
+   0.00000000   0.00029923   0.00000000          0.00     44.02      0.00
+   0.00000000   0.00000000   0.00029923          0.00      0.00     44.02
+
+
+     JOB DONE.
+     PWSCF        :      1.23s CPU      1.45s WALL

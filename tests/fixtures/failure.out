@@ -1,0 +1,12 @@
+     Program PWSCF v.7.6 starts on 26Dec2026 at 12: 5: 6
+
+     number of k points=     10
+     number of Kohn-Sham states=   16
+     number of plane waves =      1153
+
+     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+     Error in routine c_bands (1):
+     too many bands are not converged
+     %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+     stopping ...

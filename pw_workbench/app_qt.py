@@ -1,0 +1,763 @@
+"""The window: one form on the left, the run on the right. Qt 6 through PySide6."""
+from __future__ import annotations
+import os
+import platform
+import re
+import sys
+import time
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QFont, QTextCursor
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
+    QGroupBox, QLineEdit, QPushButton, QComboBox, QSpinBox, QLabel, QTabWidget,
+    QPlainTextEdit, QFileDialog, QMessageBox, QSplitter, QScrollArea, QToolButton,
+    QFrame, QSizePolicy)
+
+from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
+from matplotlib.figure import Figure
+
+from . import __version__, detect, estimate as est, jobs, kpath, parse, plot_qt, report, settings, summary
+from .example import SI_EXAMPLE, upf_cutoffs, _inverse
+from .runner import Run, new_run_dir
+from .structure import read_xyz, bravais, cell_volume, params_from_cell, species
+
+JOB_ORDER = [("scf", "SCF"), ("relax", "Relax"), ("bands", "Bands"),
+             ("dos", "DOS"), ("pdos", "PDOS"), ("conv", "Convergence")]
+
+VALENCE = {"H": 1, "He": 2, "Li": 3, "Be": 2, "B": 3, "C": 4, "N": 5, "O": 6, "F": 7, "Ne": 8,
+           "Na": 1, "Mg": 2, "Al": 3, "Si": 4, "P": 5, "S": 6, "Cl": 7, "Ar": 8,
+           "K": 1, "Ca": 2, "Ti": 4, "V": 5, "Cr": 6, "Mn": 7, "Fe": 8, "Co": 9, "Ni": 10,
+           "Cu": 11, "Zn": 12, "Ga": 3, "Ge": 4, "As": 5, "Se": 6, "Br": 7,
+           "Mo": 6, "Ag": 11, "Cd": 12, "In": 3, "Sn": 4, "Sb": 5, "Te": 6, "I": 7,
+           "Ba": 2, "W": 6, "Pt": 10, "Au": 11, "Hg": 12, "Pb": 4, "Bi": 5}
+
+
+def mono_font(size=9):
+    f = QFont("Monospace")
+    f.setStyleHint(QFont.Monospace)
+    f.setPointSize(size)
+    return f
+
+
+class MainWindow(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("PW Workbench %s" % __version__)
+        self.resize(1300, 840)
+        self.settings = settings.load()
+        self.env = detect.environment(self.settings)
+        self.structure = None
+        self.params = {}
+        self.steps = []
+        self.run = None
+        self.log_off = 0
+        self.job = "scf"
+        self._build()
+        self._refresh_header()
+        self.statusBar().showMessage("Ready. Load a structure.")
+        self.timer = QTimer(self)
+        self.timer.setInterval(400)
+        self.timer.timeout.connect(self._poll)
+
+    # ---------------- construction ------------------------------------
+    def _build(self):
+        central = QWidget()
+        v = QVBoxLayout(central)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        v.addWidget(self._header())
+
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        left = QWidget()
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(12, 12, 12, 12)
+        lv.setSpacing(10)
+        lv.addWidget(self._structure_box())
+        lv.addWidget(self._calc_box())
+        lv.addWidget(self._programs_box())
+        self.estimate_label = QLabel("")
+        self.estimate_label.setWordWrap(True)
+        self.estimate_label.setStyleSheet("color:#555;")
+        lv.addWidget(self.estimate_label)
+        lv.addWidget(self._buttons())
+        lv.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(left)
+        scroll.setMinimumWidth(370)
+        scroll.setMaximumWidth(460)
+        split.addWidget(scroll)
+
+        split.addWidget(self._tabs())
+        split.setSizes([400, 900])
+        v.addWidget(split, 1)
+        self.setCentralWidget(central)
+
+    def _header(self):
+        f = QFrame()
+        f.setObjectName("header")
+        f.setStyleSheet("#header { background:#f4f3f1; border-bottom:1px solid #d8d6d1; }")
+        v = QVBoxLayout(f)
+        v.setContentsMargins(14, 8, 14, 8)
+        v.setSpacing(2)
+        title = QLabel("PW Workbench %s" % __version__)
+        tf = QFont()
+        tf.setPointSize(13)
+        tf.setBold(True)
+        title.setFont(tf)
+        self.env_label = QLabel("")
+        self.env_label.setFont(mono_font(8))
+        self.env_label.setStyleSheet("color:#444;")
+        self.env_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        v.addWidget(title)
+        v.addWidget(self.env_label)
+        return f
+
+    def _structure_box(self):
+        box = QGroupBox("Structure")
+        v = QVBoxLayout(box)
+        row = QHBoxLayout()
+        self.xyz_edit = QLineEdit()
+        self.xyz_edit.setPlaceholderText("structure.xyz (ASE extxyz with a Lattice= line)")
+        b = QPushButton("Open…")
+        b.clicked.connect(self._browse_structure)
+        load = QPushButton("Load")
+        load.clicked.connect(lambda: self._load_structure(path=self.xyz_edit.text().strip()))
+        row.addWidget(self.xyz_edit, 1)
+        row.addWidget(b)
+        row.addWidget(load)
+        v.addLayout(row)
+        ex = QPushButton("Use the silicon example")
+        ex.setFlat(True)
+        ex.clicked.connect(lambda: self._load_structure(example=True))
+        v.addWidget(ex)
+        self.structure_label = QLabel("No structure loaded.")
+        self.structure_label.setWordWrap(True)
+        v.addWidget(self.structure_label)
+        return box
+
+    def _calc_box(self):
+        box = QGroupBox("Calculation")
+        form = QFormLayout(box)
+        form.setLabelAlignment(Qt.AlignLeft)
+        self.job_combo = QComboBox()
+        for key, label in JOB_ORDER:
+            self.job_combo.addItem(label, key)
+        self.job_combo.currentIndexChanged.connect(self._on_job_changed)
+        form.addRow("Job", self.job_combo)
+
+        self.w = {}
+        def entry(key, text=""):
+            e = QLineEdit(text)
+            self.w[key] = e
+            return e
+
+        form.addRow("Prefix", entry("prefix", "pw"))
+        form.addRow("Pseudopotentials", entry("pseudo_dir"))
+        form.addRow("ecutwfc (Ry)", entry("ecutwfc"))
+        form.addRow("ecutrho (Ry)", entry("ecutrho"))
+        kg = QHBoxLayout()
+        self.k = []
+        for _ in range(3):
+            s = QSpinBox(); s.setRange(1, 64); s.setValue(4)
+            self.k.append(s); kg.addWidget(s)
+        form.addRow("k-grid", kg)
+        form.addRow("Bands (nbnd)", entry("nbnd"))
+        self.occ_combo = QComboBox()
+        self.occ_combo.addItem("fixed (insulator)", "fixed")
+        self.occ_combo.addItem("smearing (metal)", "smearing")
+        form.addRow("Occupations", self.occ_combo)
+        self.np_spin = QSpinBox(); self.np_spin.setRange(1, 256)
+        form.addRow("Cores (-np)", self.np_spin)
+        self.path_spin = QSpinBox(); self.path_spin.setRange(5, 200); self.path_spin.setSingleStep(5)
+        form.addRow("Path points", self.path_spin)
+        return box
+
+    def _programs_box(self):
+        outer = QWidget()
+        v = QVBoxLayout(outer)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(4)
+        self.prog_toggle = QToolButton()
+        self.prog_toggle.setText("Programs and folders")
+        self.prog_toggle.setCheckable(True)
+        self.prog_toggle.setChecked(False)
+        self.prog_toggle.setArrowType(Qt.RightArrow)
+        self.prog_toggle.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.prog_toggle.setAutoRaise(True)
+        self.prog_toggle.toggled.connect(self._toggle_programs)
+        v.addWidget(self.prog_toggle)
+
+        self.prog_body = QGroupBox()
+        form = QFormLayout(self.prog_body)
+        self.prog = {}
+        for label, key in (("pw.x", "pw"), ("bands.x", "bands"), ("dos.x", "dos"),
+                           ("projwfc.x", "projwfc"), ("mpirun", "mpirun")):
+            row = QHBoxLayout()
+            e = QLineEdit()
+            e.editingFinished.connect(self._apply_programs)
+            btn = QPushButton("…")
+            btn.setFixedWidth(28)
+            btn.clicked.connect(lambda _=False, edit=e: self._browse_binary(edit))
+            row.addWidget(e, 1)
+            row.addWidget(btn)
+            self.prog[key] = e
+            form.addRow(label, row)
+        for label, key in (("Pseudos", "pseudo_dir"), ("Runs", "run_root")):
+            row = QHBoxLayout()
+            e = QLineEdit()
+            e.editingFinished.connect(self._apply_programs)
+            btn = QPushButton("…")
+            btn.setFixedWidth(28)
+            btn.clicked.connect(lambda _=False, edit=e: self._browse_dir(edit))
+            row.addWidget(e, 1)
+            row.addWidget(btn)
+            self.prog[key] = e
+            form.addRow(label, row)
+        row = QHBoxLayout()
+        e = QLineEdit()
+        e.setPlaceholderText("empty on Linux; e.g. wsl.exe -d Ubuntu -- on Windows")
+        e.editingFinished.connect(self._apply_programs)
+        self.prog["wrapper"] = e
+        form.addRow("Launch through", row)
+        row.addWidget(e, 1)
+
+        bb = QHBoxLayout()
+        det = QPushButton("Detect again")
+        det.setToolTip("Forget these paths and search this machine again")
+        det.clicked.connect(self._detect_again)
+        ap = QPushButton("Apply")
+        ap.clicked.connect(self._apply_programs)
+        bb.addWidget(det)
+        bb.addWidget(ap)
+        if os.name == "nt":
+            wsl = QPushButton("Find in WSL")
+            wsl.clicked.connect(self._find_wsl)
+            bb.addWidget(wsl)
+        bb.addStretch(1)
+        holder = QWidget()
+        holder.setLayout(bb)
+        form.addRow(holder)
+
+        note = QLabel("These are the files that run. A path typed here is used as it is, "
+                      "whatever PATH says, and the chosen pw.x is shown at the top of the window.")
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#555;")
+        form.addRow(note)
+
+        self.prog_body.setVisible(False)
+        v.addWidget(self.prog_body)
+        self._fill_programs()
+        return outer
+
+    def _buttons(self):
+        w = QWidget()
+        h = QHBoxLayout(w)
+        h.setContentsMargins(0, 0, 0, 0)
+        self.run_btn = QPushButton("Run")
+        self.run_btn.setDefault(True)
+        self.run_btn.clicked.connect(self._run)
+        self.stop_btn = QPushButton("Stop")
+        self.stop_btn.setEnabled(False)
+        self.stop_btn.clicked.connect(self._stop)
+        self.report_btn = QPushButton("Save report…")
+        self.report_btn.clicked.connect(self._save_report)
+        h.addWidget(self.run_btn)
+        h.addWidget(self.stop_btn)
+        h.addWidget(self.report_btn)
+        h.addStretch(1)
+        return w
+
+    def _tabs(self):
+        self.tabs = QTabWidget()
+        self.input_view = QPlainTextEdit()
+        self.input_view.setReadOnly(True)
+        self.input_view.setFont(mono_font(9))
+        self.input_view.setLineWrapMode(QPlainTextEdit.NoWrap)
+        ip = QWidget()
+        iv = QVBoxLayout(ip)
+        iv.setContentsMargins(6, 6, 6, 6)
+        self.step_combo = QComboBox()
+        self.step_combo.currentIndexChanged.connect(self._on_step_changed)
+        iv.addWidget(self.step_combo)
+        iv.addWidget(self.input_view, 1)
+        self.tabs.addTab(ip, "Input")
+
+        self.output_view = QPlainTextEdit()
+        self.output_view.setReadOnly(True)
+        self.output_view.setFont(mono_font(9))
+        self.output_view.setMaximumBlockCount(20000)
+        self.tabs.addTab(self.output_view, "Output")
+
+        self.summary_view = QPlainTextEdit()
+        self.summary_view.setReadOnly(True)
+        self.summary_view.setFont(mono_font(9))
+        self.tabs.addTab(self.summary_view, "Summary")
+
+        self.figure = Figure(figsize=(7, 4.6), dpi=100)
+        self.figure.patch.set_facecolor("white")
+        self.canvas = FigureCanvasQTAgg(self.figure)
+        self.canvas.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        pp = QWidget()
+        pv = QVBoxLayout(pp)
+        pv.setContentsMargins(6, 6, 6, 6)
+        pv.addWidget(NavigationToolbar2QT(self.canvas, self))
+        pv.addWidget(self.canvas, 1)
+        self.tabs.addTab(pp, "Plot")
+        return self.tabs
+
+    # ---------------- header and programs ------------------------------
+    def _refresh_header(self):
+        b = self.env["binaries"]
+        pw = b.get("pw.x") or "not found"
+        np_ = self.settings.get("np") or min(14, self.env["cores"])
+        n = self.env["cores"]
+        bits = ["Quantum ESPRESSO %s" % (self.env.get("version") or "unknown"),
+                "pw.x: %s" % pw,
+                "%d core%s" % (n, "" if n == 1 else "s"),
+                "%.0f GB" % (self.env["memory_bytes"] / 2 ** 30),
+                "mpirun: %s -np %d" % (self.env.get("mpirun") or "not found", np_)]
+        if self.env.get("wrapper"):
+            bits.insert(0, "through %s" % self.env["wrapper"])
+        if self.env.get("wsl"):
+            bits.append("WSL")
+        self.env_label.setText("   ·   ".join(bits))
+        missing = [k for k in ("pw.x",) if not b.get(k)]
+        if missing:
+            self.env_label.setStyleSheet("color:#a33;")
+        else:
+            self.env_label.setStyleSheet("color:#444;")
+
+    def _toggle_programs(self, on):
+        self.prog_toggle.setArrowType(Qt.DownArrow if on else Qt.RightArrow)
+        self.prog_body.setVisible(on)
+
+    def _fill_programs(self):
+        b = self.env["binaries"]
+        vals = {"pw": self.settings.get("pw") or b.get("pw.x") or "",
+                "bands": self.settings.get("bands") or b.get("bands.x") or "",
+                "dos": self.settings.get("dos") or b.get("dos.x") or "",
+                "projwfc": self.settings.get("projwfc") or b.get("projwfc.x") or "",
+                "mpirun": self.settings.get("mpirun") or self.env.get("mpirun") or "",
+                "pseudo_dir": self.settings.get("pseudo_dir") or (self.env["pseudo_dirs"] or [""])[0],
+                "run_root": self.settings.get("run_root") or "",
+                "wrapper": self.settings.get("wrapper") or ""}
+        for k, e in self.prog.items():
+            e.setText(vals.get(k) or "")
+
+    def _apply_programs(self):
+        for k, e in self.prog.items():
+            self.settings[k] = e.text().strip()
+        settings.save(self.settings)
+        self.env = detect.environment(self.settings)
+        self._refresh_header()
+        if self.structure:
+            self._rebuild()
+
+    def _detect_again(self):
+        for k in ("pw", "bands", "dos", "projwfc", "mpirun"):
+            self.settings[k] = ""
+        settings.save(self.settings)
+        self.env = detect.environment(self.settings)
+        self._fill_programs()
+        self._refresh_header()
+        self.statusBar().showMessage("Searched this machine again: pw.x is %s"
+                                     % (self.env["binaries"].get("pw.x") or "not found"))
+        if self.structure:
+            self._rebuild()
+
+    def _find_wsl(self):
+        found = detect.find_wsl_qe()
+        if not found:
+            QMessageBox.warning(self, "WSL", "No pw.x was found inside WSL.\n\n"
+                                "Open a WSL terminal and check that pw.x runs there, "
+                                "then press Detect again.")
+            return
+        for k, v in found.items():
+            if k in self.settings:
+                self.settings[k] = v
+        settings.save(self.settings)
+        self.env = detect.environment(self.settings)
+        self._fill_programs()
+        self._refresh_header()
+        self.statusBar().showMessage("Quantum ESPRESSO found in WSL: %s" % found.get("pw", ""))
+
+    def _browse_binary(self, edit):
+        path, _ = QFileDialog.getOpenFileName(self, "Choose a program", edit.text() or "")
+        if path:
+            edit.setText(path)
+            self._apply_programs()
+
+    def _browse_dir(self, edit):
+        path = QFileDialog.getExistingDirectory(self, "Choose a folder", edit.text() or "")
+        if path:
+            edit.setText(path)
+            self._apply_programs()
+
+    def _browse_structure(self):
+        path, _ = QFileDialog.getOpenFileName(self, "Open a structure", "",
+                                              "xyz files (*.xyz);;All files (*)")
+        if path:
+            self.xyz_edit.setText(path)
+            self._load_structure(path=path)
+
+    # ---------------- structure and defaults ---------------------------
+    def _load_structure(self, path=None, example=False):
+        try:
+            if example:
+                st = {"atoms": list(SI_EXAMPLE["atoms"]), "cell": SI_EXAMPLE["cell"],
+                      "comment": SI_EXAMPLE["comment"], "path": "built-in silicon example"}
+            else:
+                if not path:
+                    raise ValueError("Choose a structure file first.")
+                st = read_xyz(path)
+                if not st.get("cell"):
+                    raise ValueError("this xyz has no cell: add a Lattice= line (ASE extxyz), "
+                                     "or use the silicon example")
+                inv = _inverse(st["cell"])
+                st["atoms"] = [(s, *[sum(inv[i][j] * (x, y, z)[j] for j in range(3)) for i in range(3)])
+                               for s, x, y, z in st["atoms"]]
+                st["path"] = path
+        except Exception as exc:
+            QMessageBox.critical(self, "Cannot read that structure", str(exc))
+            return
+        st["lattice"] = bravais(st["cell"])
+        st["volume"] = cell_volume(st["cell"])
+        self.structure = st
+        self._apply_defaults()
+        if not example:
+            base = re.sub(r"[^A-Za-z0-9_]+", "_", os.path.splitext(os.path.basename(path))[0])[:24]
+            self.params["prefix"] = base or "pw"
+        self._fill_form()
+        self._rebuild()
+        self.statusBar().showMessage("Loaded %s: %d atoms, %s"
+                                     % (st["path"], len(st["atoms"]), st["lattice"]))
+
+    def _apply_defaults(self):
+        st = self.structure
+        pdir = self.settings.get("pseudo_dir") or (self.env["pseudo_dirs"] or [""])[0]
+        wrap = self.env.get("wrapper") or ""
+        files = detect.list_pseudos(pdir, wrap)
+        pseudos = {}
+        for s in species(st["atoms"]):
+            cands = [f for f in files if f.split(".")[0] == s or f.startswith(s + ".") or f.startswith(s + "-")]
+            pbe = [f for f in cands if "pbe" in f.lower()]
+            pseudos[s] = (pbe or cands or [None])[0]
+        ecut_w, ecut_r, kinds = 40.0, 320.0, []
+        for s in species(st["atoms"]):
+            if pseudos.get(s):
+                w, r_, k = upf_cutoffs(os.path.join(pdir, pseudos[s]), wrap)
+                kinds.append(k)
+                if w:
+                    ecut_w = max(ecut_w, w)
+                if r_:
+                    ecut_r = max(ecut_r, r_)
+        if ecut_r <= ecut_w:
+            ecut_r = 4 * ecut_w
+        if any(k in ("US", "PAW") for k in kinds) and ecut_r < 8 * ecut_w:
+            ecut_r = 8 * ecut_w
+        nelec = sum(VALENCE.get(s, 4) for s, *_ in st["atoms"])
+        a, b, c, *_ = params_from_cell(st["cell"])
+        grid = lambda L: max(1, min(16, int(round(40.0 / max(L, 1e-6)))))
+        path = kpath.default_path(st["lattice"])
+        self.params = {
+            "prefix": "pw", "pseudo_dir": pdir, "pseudos": pseudos,
+            "ecutwfc": round(ecut_w, 1), "ecutrho": round(ecut_r, 1),
+            "occupations": "fixed", "smearing": "gaussian", "degauss": 0.01,
+            "nbnd": max(4, nelec // 2 + 4), "conv_thr": 1e-8,
+            "etot_conv_thr": 1e-5, "forc_conv_thr": 1e-4, "nstep": 100,
+            "nk": [grid(a), grid(b), grid(c)],
+            "nk_dense": [min(24, 2 * grid(a)), min(24, 2 * grid(b)), min(24, 2 * grid(c))],
+            "dos_method": "tetrahedra", "dos_emin": -10.0, "dos_emax": 10.0, "dos_de": 0.05,
+            "lattice": st["lattice"],
+            "path_labels": path[0] if path else [], "path_points": path[1] if path else [],
+            "path_npts": 30, "conv_cutoffs": [30, 40, 50, 60, 70],
+        }
+
+    def _fill_form(self):
+        p = self.params
+        self.w["prefix"].setText(p.get("prefix", "pw"))
+        self.w["pseudo_dir"].setText(p.get("pseudo_dir", ""))
+        self.w["ecutwfc"].setText(str(p.get("ecutwfc", "")))
+        self.w["ecutrho"].setText(str(p.get("ecutrho", "")))
+        for i, s in enumerate(self.k):
+            s.setValue(int(p.get("nk", [1, 1, 1])[i]))
+        self.w["nbnd"].setText(str(p.get("nbnd", "")))
+        self.occ_combo.setCurrentIndex(0 if p.get("occupations") == "fixed" else 1)
+        self.np_spin.setValue(self.settings.get("np") or min(14, self.env["cores"]))
+        self.path_spin.setValue(p.get("path_npts", 30))
+        st = self.structure
+        if st:
+            self.structure_label.setText(
+                "%d atoms · %s · %s · %.2f Å³\n%s" % (len(st["atoms"]),
+                                                      ", ".join(species(st["atoms"])),
+                                                      st["lattice"], st["volume"], st.get("path") or ""))
+
+    def _read_form(self):
+        p = self.params
+        try:
+            p["prefix"] = self.w["prefix"].text().strip() or "pw"
+            p["pseudo_dir"] = self.w["pseudo_dir"].text().strip()
+            p["ecutwfc"] = float(self.w["ecutwfc"].text())
+            p["ecutrho"] = float(self.w["ecutrho"].text())
+            p["nbnd"] = int(float(self.w["nbnd"].text()))
+            p["nk"] = [s.value() for s in self.k]
+            p["occupations"] = self.occ_combo.currentData() or "fixed"
+            p["path_npts"] = self.path_spin.value()
+        except (TypeError, ValueError):
+            pass
+        if self.settings.get("np") != self.np_spin.value():
+            self.settings["np"] = self.np_spin.value()
+            settings.save(self.settings)
+        self.env["np"] = self.np_spin.value()
+
+    def _update_estimate(self):
+        if not self.structure:
+            return
+        self._read_form()
+        e = est.estimate(self.structure["volume"], self.params.get("ecutwfc", 40),
+                         self.params.get("nbnd", 8), 1)
+        self.estimate_label.setText("≈ %s plane waves · peak ≈ %s of %s · estimated"
+                                    % (format(e["plane_waves"], ","),
+                                       est.fmt_bytes(e["peak_bytes"]),
+                                       est.fmt_bytes(self.env["memory_bytes"])))
+
+    def _rebuild(self):
+        if not self.structure:
+            return
+        self._read_form()
+        p = dict(self.params)
+        p["nat"] = len(self.structure["atoms"])
+        p["ntyp"] = len(species(self.structure["atoms"]))
+        try:
+            self.steps = jobs.build(self.structure, p, self.job)
+        except Exception as exc:
+            self.steps = []
+            self.input_view.setPlainText("cannot write this input:\n\n%s" % exc)
+            return
+        self.step_combo.blockSignals(True)
+        self.step_combo.clear()
+        for s in self.steps:
+            self.step_combo.addItem("%s  ·  %s" % (s["name"], s["exe"]))
+        self.step_combo.setCurrentIndex(0)
+        self.step_combo.blockSignals(False)
+        if self.steps:
+            self.input_view.setPlainText(self.steps[0]["input"])
+        self._update_estimate()
+
+    def _on_job_changed(self, index):
+        self.job = self.job_combo.itemData(index) or "scf"
+        self._rebuild()
+
+    def _on_step_changed(self, index):
+        if 0 <= index < len(self.steps):
+            self.input_view.setPlainText(self.steps[index]["input"])
+
+    # ---------------- running ------------------------------------------
+    def _run(self):
+        if not self.structure:
+            QMessageBox.information(self, "PW Workbench", "Load a structure first.")
+            return
+        if self.run and self.run.status == "running":
+            return
+        self._apply_programs()
+        self._rebuild()
+        if not self.steps:
+            return
+        missing = [s for s, f in (self.params.get("pseudos") or {}).items() if not f]
+        if missing and not self.env.get("wrapper"):
+            QMessageBox.warning(self, "No pseudopotential",
+                                "No pseudopotential file for %s in\n%s\n\n"
+                                "Put the .UPF files there, or point the Pseudos field at the folder that has them."
+                                % (", ".join(missing), self.params.get("pseudo_dir")))
+            return
+        root = self.settings.get("run_root") or os.path.join(os.path.expanduser("~"),
+                                                             "pw-workbench", "runs")
+        try:
+            os.makedirs(root, exist_ok=True)
+            run_dir = new_run_dir(root)
+        except OSError as exc:
+            QMessageBox.critical(self, "Cannot make a run folder", "%s\n\n%s" % (root, exc))
+            return
+        env = dict(self.env)
+        env["np"] = self.settings.get("np") or min(14, self.env["cores"])
+        env["binaries"] = detect.find_binaries(self.settings)
+        self._write_versions(run_dir)
+        self.run = Run(run_dir, self.steps, env)
+        self.log_off = 0
+        self.output_view.clear()
+        self.summary_view.clear()
+        self.run.start()
+        self.run_btn.setEnabled(False)
+        self.stop_btn.setEnabled(True)
+        self.tabs.setCurrentIndex(1)
+        self.statusBar().showMessage("Running in %s" % run_dir)
+        self.timer.start()
+
+    def _write_versions(self, run_dir):
+        """What ran, with what, on what: the file a report is checked against."""
+        lines = ["PW Workbench %s" % __version__,
+                 "written   %s" % time.strftime("%Y-%m-%d %H:%M"),
+                 "job       %s" % self.job,
+                 "structure %s" % (self.structure.get("path") or ""),
+                 "python    %s" % sys.version.split()[0],
+                 "system    %s" % platform.platform(),
+                 "quantum espresso  %s" % (self.env.get("version") or "unknown")]
+        for name in ("pw.x", "bands.x", "dos.x", "projwfc.x"):
+            lines.append("%-9s %s" % (name, self.env["binaries"].get(name) or "not found"))
+        lines.append("%-9s %s" % ("mpirun", self.env.get("mpirun") or "not found"))
+        if self.env.get("wrapper"):
+            lines.append("%-9s %s" % ("through", self.env["wrapper"]))
+        lines.append("%-9s -np %s" % ("cores", self.settings.get("np") or ""))
+        for element, f in (self.params.get("pseudos") or {}).items():
+            lines.append("%-9s %s  %s" % ("pseudo", element, f or "not found"))
+        try:
+            with open(os.path.join(run_dir, "versions.txt"), "w") as fh:
+                fh.write("\n".join(lines) + "\n")
+        except OSError:
+            pass
+
+    def _stop(self):
+        if self.run:
+            self.run.stop()
+            self.statusBar().showMessage("Stopping…")
+
+    def _poll(self):
+        if not self.run:
+            self.timer.stop()
+            return
+        try:
+            with open(self.run.log_path, errors="replace") as fh:
+                fh.seek(self.log_off)
+                chunk = fh.read()
+                self.log_off = fh.tell()
+        except OSError:
+            chunk = ""
+        if chunk:
+            self.output_view.moveCursor(QTextCursor.End)
+            self.output_view.insertPlainText(chunk)
+            sb = self.output_view.verticalScrollBar()
+            sb.setValue(sb.maximum())
+        if self.run.status != "running":
+            self.timer.stop()
+            self._finish()
+
+    def _finish(self):
+        self.run_btn.setEnabled(True)
+        self.stop_btn.setEnabled(False)
+        self.summary_view.setPlainText("\n".join(self._summary_rows()))
+        self._plot()
+        if self.run.status == "done":
+            self.tabs.setCurrentIndex(3 if self.job in ("bands", "dos", "pdos", "conv") else 2)
+            self.statusBar().showMessage("Finished. %s" % self.run.root)
+        else:
+            self.tabs.setCurrentIndex(1)
+            self.statusBar().showMessage("Stopped: %s. See the Output tab." % self.run.status)
+
+    def _summary_rows(self):
+        run = self.run
+        if not run:
+            return []
+        header = [("run folder", run.root), ("status", run.status)]
+        steps = []
+        for name, info in run.results.items():
+            try:
+                steps.append((name, open(info["out"], errors="replace").read()))
+            except OSError:
+                steps.append((name, ""))
+        return summary.rows(steps, job=self.job,
+                            conv_cutoffs=self.params.get("conv_cutoffs"),
+                            natoms=len(self.structure["atoms"]) if self.structure else None,
+                            header=header)
+
+    def _save_report(self):
+        if not self.run:
+            QMessageBox.information(self, "PW Workbench", "Nothing has run yet.")
+            return
+        p = self.params
+        header = [("Job type", self.job),
+                  ("Structure", self.structure.get("path", "")),
+                  ("Lattice", self.structure.get("lattice", "")),
+                  ("Prefix", p.get("prefix", "")),
+                  ("Cutoffs", "%.1f / %.1f Ry" % (p.get("ecutwfc", 0), p.get("ecutrho", 0))),
+                  ("k-grid", " ".join(str(x) for x in p.get("nk", []))),
+                  ("Pseudopotentials", ", ".join("%s %s" % (k, v) for k, v in (p.get("pseudos") or {}).items())),
+                  ("Quantum ESPRESSO", "%s  %s" % (self.env.get("version") or "unknown",
+                                                   self.env["binaries"].get("pw.x") or "")),
+                  ("Cores", str(self.settings.get("np"))),
+                  ("Written", time.strftime("%Y-%m-%d %H:%M"))]
+        outs = []
+        for s in self.run.steps:
+            f = os.path.join(self.run.root, s["name"] + ".out")
+            if os.path.exists(f):
+                outs.append((s["name"] + ".out", open(f, errors="replace").read()))
+        default = os.path.join(self.run.root, "%s_report.txt" % (p.get("prefix") or "pw"))
+        path, _ = QFileDialog.getSaveFileName(self, "Save report", default, "text (*.txt)")
+        if not path:
+            return
+        report.write(path, header, self._summary_rows(), outs)
+        self.statusBar().showMessage("Report written: %s" % path)
+
+    # ---------------- plots --------------------------------------------
+    def _fermi(self):
+        if not self.run:
+            return 0.0
+        for s in self.run.steps:
+            f = os.path.join(self.run.root, s["name"] + ".out")
+            if not os.path.exists(f):
+                continue
+            r = parse.parse_out(open(f, errors="replace").read())
+            if "fermi_ev" in r:
+                return r["fermi_ev"]
+            if "homo_ev" in r:
+                return r["homo_ev"]
+        return 0.0
+
+    def _plot(self):
+        self.figure.clear()
+        ax = self.figure.add_subplot(111)
+        if not self.run:
+            plot_qt._empty(ax, "nothing has run yet")
+        elif self.job == "bands":
+            f = os.path.join(self.run.root, "%s.bands.gnu" % self.params.get("prefix", "pw"))
+            bands = parse.parse_bands(f)
+            idx, acc = [], 0
+            n = self.params.get("path_npts", 30)
+            labs = self.params.get("path_labels", [])
+            for i in range(len(labs)):
+                idx.append(acc)
+                acc += n if i < len(labs) - 1 else 1
+            plot_qt.draw_bands(ax, bands, self._fermi(), labs, idx)
+        elif self.job == "conv":
+            energies = []
+            for s in self.run.steps:
+                f = os.path.join(self.run.root, s["name"] + ".out")
+                if os.path.exists(f):
+                    r = parse.parse_out(open(f, errors="replace").read())
+                    energies.append(r.get("energy_ry", 0.0))
+            plot_qt.draw_conv(ax, self.params.get("conv_cutoffs") or [], energies)
+        elif self.job in ("dos", "pdos"):
+            base = self.params.get("prefix", "pw")
+            if self.job == "pdos":
+                xs, tot, proj = parse.parse_pdos_tot(
+                    os.path.join(self.run.root, "%s.pdos.pdos_tot" % base))
+                plot_qt.draw_dos(ax, xs, tot, self._fermi(), proj, "total PDOS")
+            else:
+                xs, ys = parse.parse_dos(os.path.join(self.run.root, "%s.dos" % base))
+                plot_qt.draw_dos(ax, xs, ys, self._fermi())
+        else:
+            plot_qt._empty(ax, "no plot for this job type")
+        self.figure.tight_layout()
+        self.canvas.draw_idle()
+
+
+def run():
+    app = QApplication.instance() or QApplication([])
+    app.setApplicationName("PW Workbench")
+    if app.style().objectName().lower() not in ("windows", "windowsvista", "macos"):
+        app.setStyle("Fusion")
+    w = MainWindow()
+    w.show()
+    return app.exec()

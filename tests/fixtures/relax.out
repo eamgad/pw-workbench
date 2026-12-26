@@ -1,0 +1,18 @@
+     Program PWSCF v.7.6 starts on 26Dec2026 at 12: 1: 4
+
+     number of k points=      8
+     number of Kohn-Sham states=   12
+     number of plane waves =      2311
+
+     End of BFGS Geometry Optimization
+
+     Final energy =     -41.77321190 Ry
+     Final enthalpy =   -41.77321190 Ry
+
+     bfgs converged in   6 scf cycles and   5 bfgs steps
+     (criteria: energy <  1.0E-04 Ry, force <  1.0E-03 Ry/Bohr)
+
+     Total force =     0.000812     Total SCF correction =     0.000021
+
+     JOB DONE.
+     PWSCF        :     33.10s CPU     35.02s WALL

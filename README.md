@@ -1,0 +1,148 @@
+# PW Workbench 0.2.1
+
+A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
+DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
+job writes the Quantum ESPRESSO input files it is, runs them in a folder of its
+own, reads the numbers back, and keeps a report you can send to someone.
+
+GPL-2.0, the same licence as Quantum ESPRESSO.
+
+## Install on Ubuntu, or in WSL 2 on Windows
+
+    git clone https://github.com/eamgad/pw-workbench.git
+    cd pw-workbench
+    ./setup.sh
+    ./pw-workbench
+
+`setup.sh` makes a private Python environment at `~/.local/share/pw-workbench/venv`
+and installs PySide6 and matplotlib into it. Nothing goes into the system Python,
+which Ubuntu 24.04 refuses by design (PEP 668), so there is no
+`--break-system-packages` and no "externally managed environment" error to get
+past. If `python3-venv` is missing, the script says so and the fix is one line:
+`sudo apt install python3-venv`.
+
+`./pw-workbench` starts the window. In WSL 2 on Windows 11 it opens on the
+Windows desktop; on a machine with no display it says so and stops.
+
+A first run: press **Use the silicon example**, check the cutoffs and the k-grid,
+press **Run**. It writes `~/pw-workbench/runs/<date>_<time>/` and fills in the
+Summary and Plot tabs.
+
+## Install on Windows
+
+Download `PW-Workbench.exe` from
+[Releases](https://github.com/eamgad/pw-workbench/releases). No Python, no Qt, no
+installer. It is built by PyInstaller on a version tag, from this repository.
+
+Quantum ESPRESSO is the real prerequisite, and on Windows that usually means
+WSL 2:
+
+1. Install Ubuntu in WSL 2 and install Quantum ESPRESSO inside it, so `pw.x` runs
+   in a WSL terminal.
+2. In the app, open **Programs and folders** and press **Find in WSL**. It lists
+   your WSL distributions, looks for `pw.x`, `bands.x`, `dos.x`, `projwfc.x`,
+   `mpirun` and a pseudopotential folder inside the first one, and fills every
+   field, including **Launch through** = `wsl.exe -d Ubuntu --`.
+3. Run as usual. Every command then runs inside WSL, and the pseudopotential
+   folder is read there too, so paths are the Linux ones
+   (`/usr/share/espresso/pseudo`, `~/q-e/pseudo`).
+
+By hand it is the same thing: set **Launch through** to `wsl.exe -d <distro> --`
+and the program paths to the Linux paths inside that distribution. Run folders
+stay on the Windows side; WSL starts in that folder, so the inputs' relative
+`outdir` works unchanged. Two limits worth knowing: the memory estimate compares
+against the Windows machine's memory rather than the WSL VM's (WSL takes half by
+default), and **Stop** ends the `wsl.exe` process, so check with `ps` inside WSL
+that `pw.x` went with it.
+
+## What you need
+
+- **Quantum ESPRESSO.** `pw.x` for every job; `bands.x` for Bands, `dos.x` for
+  DOS, `projwfc.x` for PDOS. 6.7 or newer; the inputs it writes are 7.x shapes.
+- **Linux:** Python 3.9 or newer. The setup script brings Qt and matplotlib.
+- **Windows:** nothing but the exe.
+
+## The window
+
+Left: the structure, the calculation, and (collapsed) the programs and folders.
+Right: four tabs.
+
+- **Input** shows every file exactly as it will be written, one per step.
+- **Output** is the run's log, streamed as it happens.
+- **Summary** is the numbers read back out of the outputs: total energy in Ry and
+  eV, per atom, SCF iterations, Fermi energy or the highest occupied and lowest
+  unoccupied levels with the gap, forces, BFGS steps, k points, bands, plane
+  waves, Quantum ESPRESSO's own RAM estimate, wall time, the spilling parameter,
+  and for the convergence job a table of energy against cutoff.
+- **Plot** is bands along the k-path with the Fermi level at zero, DOS or PDOS
+  against energy, or the convergence curve. The toolbar saves the figure.
+
+The header always shows the Quantum ESPRESSO version and **the exact `pw.x` that
+will run**, so a second QE build on the same machine cannot be picked silently.
+Each run folder also holds `versions.txt`: the app version, the job, the
+structure, the Python and system, the QE version, all five program paths, the
+launch-through line, the cores and the pseudopotentials used.
+
+## Where the programs come from
+
+An explicit path wins. Open **Programs and folders** to see and change all five
+programs, the pseudopotential folder, the run folder and the launch-through
+command; the chosen `pw.x` is repeated in the header. **Detect again** forgets
+those paths and searches `~/q-e/bin`, `~/q-e*/bin`, `~/espresso*/bin`, `PATH`,
+`/usr/local/bin`, `/usr/bin`, `/opt/bin`, in that order, and takes the siblings of
+whatever it finds. PATH order alone is never trusted. Settings live in
+`~/.config/pw-workbench/settings.json`.
+
+## The jobs
+
+| Job | Steps | What you get |
+| --- | --- | --- |
+| SCF | `pw.x` | total energy, SCF iterations, Fermi energy, forces |
+| Relax | `pw.x` (relax) | BFGS steps, final energy, forces |
+| Bands | `pw.x` scf, `pw.x` bands, `bands.x` | band plot along the path |
+| DOS | `pw.x` scf, `pw.x` nscf, `dos.x` | DOS against energy |
+| PDOS | `pw.x` scf, `pw.x` nscf, `projwfc.x` | total PDOS plus the sum over atoms and orbitals |
+| Convergence | five SCF runs at 30, 40, 50, 60, 70 Ry | energy against cutoff in meV, and a table in the summary |
+
+## Defaults, and why
+
+| Setting | Default | Why |
+| --- | --- | --- |
+| Cutoffs | 40 / 320 Ry, or the pseudopotential's own suggestion | Read from the UPF header when it states one; 8x ecutwfc for ultrasoft and PAW sets |
+| k-grid | round(40 A / cell edge), at least 1 | A 5 A cell gets a 7x7x7 grid, a 25 A cell gets 2x2x2 |
+| Dense grid (bands, DOS, PDOS) | twice the SCF grid, at most 24 | The non-self-consistent steps want the denser mesh |
+| Bands | valence/2 + 4 | Enough to see the bottom of the conduction band |
+| conv_thr | 1e-8 | Later steps inherit the density, so tighter than the 1e-6 default |
+| etot / force thresholds | 1e-5 / 1e-4 | Both must be met; the QE defaults are loose |
+| Cores | min(14, available) | 14 on a 16-core machine leaves room for the desktop |
+| k-path | the standard path for cubic, tetragonal, hexagonal, orthorhombic or monoclinic cells | Five lattices, the conventional labels |
+| Convergence cutoffs | 30 to 70 Ry in five steps, ecutrho held at the same ratio | The range where a norm-conserving set is settled and an ultrasoft one is close |
+
+## Runs and reports
+
+Every run gets its own folder under `~/pw-workbench/runs/`: `01_scf.in`,
+`01_scf.out`, then the next step, `log.txt` and `versions.txt`. **Save report**
+writes one text file with the settings, the summary and every output file whole.
+
+## What this version does not do
+
+- Structures come from an `.xyz` that carries a cell (ASE extxyz `Lattice=`
+  line). Coordinates in the file are cartesian and are converted to fractional.
+  There is no structure editor and no 3D view.
+- No symmetry analysis; the k-path comes from the Bravais lattice of the cell,
+  for five lattices.
+- A finished run cannot be restarted from where it stopped.
+- The parsers are checked against saved outputs in `tests/fixtures/`, written to
+  the documented 7.x format. A real run from your machine is the better test;
+  if something reads wrong, the run folder has everything needed to fix it.
+
+## Tests
+
+    python3 tests/test_parse.py
+    python3 tests/test_summary.py
+
+Neither needs Qt or a display.
+
+## Licence
+
+GPL-2.0. See `LICENSE`.
