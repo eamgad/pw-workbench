@@ -30,6 +30,11 @@ def _cell_from_params(a,b,c,alpha,beta,gamma):
     cz=math.sqrt(max(c*c-cx*cx-cy*cy,0.0))
     return [va,vb,[cx,cy,cz]]
 
+def cell_from_abc(a, b, c, alpha=90.0, beta=90.0, gamma=90.0):
+    """A cell from its three lengths and three angles, for inputs written in celldm()."""
+    return _cell_from_params(a, b, c, alpha, beta, gamma)
+
+
 def params_from_cell(cell):
     import math as m
     v=[m.sqrt(sum(x*x for x in row)) for row in cell]

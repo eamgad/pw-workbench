@@ -27,5 +27,6 @@ jobs:
       - run: python tests/test_edit.py
       - run: python tests/test_vcrelax.py
       - run: python tests/test_advice.py
+      - run: python tests/test_reopen.py
       - run: python tests/test_viewer.py
       - run: python tests/test_find.py

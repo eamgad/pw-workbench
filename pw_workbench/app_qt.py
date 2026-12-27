@@ -13,12 +13,13 @@ from PySide6.QtWidgets import (
     QGroupBox, QLineEdit, QPushButton, QComboBox, QSpinBox, QLabel, QTabWidget,
     QPlainTextEdit, QFileDialog, QMessageBox, QSplitter, QScrollArea, QToolButton,
     QFrame, QSizePolicy, QDialog, QDialogButtonBox, QProgressBar, QCheckBox,
-    QColorDialog)
+    QColorDialog, QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView)
 
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 
 from . import __version__, detect, estimate as est, jobs, kpath, parse, plot_qt, report, settings, summary
+from . import reopen
 from .viewer import BACKGROUNDS, CrystalView
 from .findbar import FindBar
 from .example import SI_EXAMPLE, upf_cutoffs, _inverse
@@ -268,6 +269,96 @@ class ReduceDialog(QDialog):
         outer.addWidget(buttons)
 
 
+
+class RunPicker(QDialog):
+    """The run folders under runs/, newest first, with how each one ended."""
+
+    def __init__(self, root, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Open a previous run")
+        self.resize(760, 460)
+        self.root = root
+        self.rows = []
+        v = QVBoxLayout(self)
+        v.setContentsMargins(12, 12, 12, 12)
+        v.setSpacing(8)
+
+        head = QHBoxLayout()
+        self.root_label = QLabel("")
+        self.root_label.setStyleSheet("color:#555;")
+        self.root_label.setWordWrap(True)
+        browse = QPushButton("Another folder…")
+        browse.clicked.connect(self._choose_root)
+        head.addWidget(self.root_label, 1)
+        head.addWidget(browse)
+        v.addLayout(head)
+
+        self.table = QTableWidget(0, 5)
+        self.table.setHorizontalHeaderLabels(["When", "Job", "Prefix", "Took", "Status"])
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        self.table.itemSelectionChanged.connect(self._on_select)
+        self.table.itemDoubleClicked.connect(lambda _i: self.accept())
+        v.addWidget(self.table, 1)
+
+        self.detail = QLabel("")
+        self.detail.setWordWrap(True)
+        self.detail.setFont(mono_font(9))
+        self.detail.setStyleSheet("color:#333;")
+        v.addWidget(self.detail)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Open | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        self.open_btn = buttons.button(QDialogButtonBox.Open)
+        self.open_btn.setEnabled(False)
+        v.addWidget(buttons)
+        self.reload()
+
+    def reload(self):
+        self.rows = reopen.scan(self.root)
+        self.root_label.setText("Runs folder:  %s" % self.root)
+        self.table.setRowCount(len(self.rows))
+        for i, r in enumerate(self.rows):
+            for col, text in enumerate((r["when_text"], r["job_label"], r["prefix"],
+                                        r["took"], "%s · %s" % (r["status"], r["detail"]))):
+                item = QTableWidgetItem(text)
+                if col == 4 and r["status"] != "finished":
+                    item.setForeground(QColor("#8a4b0f"))
+                self.table.setItem(i, col, item)
+        self.table.resizeColumnsToContents()
+        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Stretch)
+        if self.rows:
+            self.table.selectRow(0)
+        else:
+            self.detail.setText("No run folders in %s.\n\nEvery Run writes one here." % self.root)
+            self.open_btn.setEnabled(False)
+
+    def _choose_root(self):
+        path = QFileDialog.getExistingDirectory(self, "Choose the runs folder", self.root)
+        if path:
+            self.root = path
+            self.reload()
+
+    def _on_select(self):
+        row = self.table.currentRow()
+        ok = 0 <= row < len(self.rows)
+        self.open_btn.setEnabled(ok)
+        if not ok:
+            self.detail.setText("")
+            return
+        r = self.rows[row]
+        steps = ", ".join("%s (%s)" % (s["name"], s["exe"]) for s in r["steps"]) or "no steps"
+        self.detail.setText("%s\n%s\n%s" % (r["path"], steps, r["structure"] or ""))
+
+    def chosen(self):
+        row = self.table.currentRow()
+        return self.rows[row] if 0 <= row < len(self.rows) else None
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -285,6 +376,9 @@ class MainWindow(QMainWindow):
         self.run_started = None
         self.log_off = 0
         self.job = "scf"
+        self.viewing = False            # a past run is open: read-only
+        self.past = None
+        self.past_params = None
         self._build()
         self._build_menu()
         # Ctrl+F reaches the panes wherever the focus is, even mid-run
@@ -298,6 +392,12 @@ class MainWindow(QMainWindow):
         self.timer.timeout.connect(self._poll)
 
     def _build_menu(self):
+        file_menu = self.menuBar().addMenu("&File")
+        open_run = file_menu.addAction("Open a previous run…")
+        open_run.setShortcut(QKeySequence.Open)
+        open_run.triggered.connect(self._open_run_dialog)
+        show_root = file_menu.addAction("Open the runs folder")
+        show_root.triggered.connect(self._show_runs_folder)
         edit_menu = self.menuBar().addMenu("&Edit")
         find = edit_menu.addAction("&Find in this text…")
         find.setShortcut(QKeySequence.Find)
@@ -369,7 +469,14 @@ class MainWindow(QMainWindow):
         left.setMinimumWidth(360)
         left.setMaximumWidth(520)
         split.addWidget(left)
-        split.addWidget(self._tabs())
+        right = QWidget()
+        rv = QVBoxLayout(right)
+        rv.setContentsMargins(0, 0, 0, 0)
+        rv.setSpacing(0)
+        self.viewing_bar = self._viewing_bar()
+        rv.addWidget(self.viewing_bar)
+        rv.addWidget(self._tabs(), 1)
+        split.addWidget(right)
         split.setStretchFactor(0, 0)
         split.setStretchFactor(1, 1)
         split.setSizes([400, 900])
@@ -518,6 +625,20 @@ class MainWindow(QMainWindow):
         self._show_cell_controls(self.job == "vcr")
         return box
 
+    @staticmethod
+    def _note(label, text, colour="#555"):
+        """Set a wrapping note and let the form grow to fit it.
+
+        A label that gets longer after the form was laid out is clipped to its
+        old height unless the layout is asked again."""
+        label.setText(text)
+        label.setStyleSheet("color:%s;" % colour)
+        label.updateGeometry()
+        parent = label.parentWidget()
+        layout = parent.layout() if parent else None
+        if layout is not None:
+            layout.activate()
+
     def _update_cutoff_note(self):
         """Show the ratio, and say what QE says when it is too big."""
         try:
@@ -529,6 +650,10 @@ class MainWindow(QMainWindow):
         if w <= 0:
             self.cutoff_note.setText("")
             return
+        if getattr(self, "cutoff_viewing", False):
+            self._note(self.cutoff_note,
+                       "ecutrho / ecutwfc = %.1f   (as this run had it)" % (r / w))
+            return
         ratio = getattr(self, "cutoff_ratio", 4.0)
         kind = getattr(self, "cutoff_kind", "unknown")
         shown = r / w
@@ -536,12 +661,11 @@ class MainWindow(QMainWindow):
         stated = getattr(self, "cutoff_stated", None)
         if shown > ratio + 0.05:
             text += "  ·  QE: no reason to have ecutrho>%.0f*ecutwfc" % ratio
-            self.cutoff_note.setStyleSheet("color:#8a4b0f;")
+            self._note(self.cutoff_note, text, "#8a4b0f")
         else:
             if stated:
                 text += "  ·  the file suggests %.0f Ry" % stated
-            self.cutoff_note.setStyleSheet("color:#555;")
-        self.cutoff_note.setText(text)
+            self._note(self.cutoff_note, text)
 
     def _update_cores_note(self):
         """More ranks than cores is slower, not faster."""
@@ -549,14 +673,12 @@ class MainWindow(QMainWindow):
         logical = self.env.get("cores") or physical
         ranks = self.np_spin.value()
         if ranks > physical:
-            self.cores_note.setText(
-                "%d ranks on %d physical core%s (%d logical) — oversubscribed, and that is "
-                "slower. Each rank runs one thread (OMP_NUM_THREADS=1)."
-                % (ranks, physical, "" if physical == 1 else "s", logical))
-            self.cores_note.setStyleSheet("color:#8a4b0f;")
+            self._note(self.cores_note,
+                       "%d ranks on %d physical core%s (%d logical) — oversubscribed, and that is "
+                       "slower. Each rank runs one thread (OMP_NUM_THREADS=1)."
+                       % (ranks, physical, "" if physical == 1 else "s", logical), "#8a4b0f")
         else:
-            self.cores_note.setText("one thread per rank (OMP_NUM_THREADS=1)")
-            self.cores_note.setStyleSheet("color:#555;")
+            self._note(self.cores_note, "one thread per rank (OMP_NUM_THREADS=1)")
 
     def _update_centring_warning(self):
         """A cell that repeats by a fraction of itself costs k-points for nothing."""
@@ -573,13 +695,13 @@ class MainWindow(QMainWindow):
             self.centring_label.setVisible(False)
             return
         shortest = min(others, key=lambda t: sum(v * v for v in t))
-        self.centring_label.setText(
+        self._note(self.centring_label,
             "This cell repeats itself: the translation (%s) maps it onto itself, %d times over. "
             "Quantum ESPRESSO will print \"This is a supercell, fractional translations are "
             "disabled\", drop those operations and use fewer symmetry operations, so the k-point "
             "count is roughly %d× larger than it needs to be. Reduce to primitive cell gives %d atoms."
             % (", ".join(("%.3f" % v).rstrip("0").rstrip(".") for v in shortest),
-               len(found), len(found), len(st["atoms"]) // len(found)))
+               len(found), len(found), len(st["atoms"]) // len(found)), "#8a4b0f")
         self.centring_label.setVisible(True)
 
     def _show_cell_controls(self, on):
@@ -682,10 +804,179 @@ class MainWindow(QMainWindow):
         self.run_btn.clicked.connect(self._on_primary)
         self.report_btn = QPushButton("Save report…")
         self.report_btn.clicked.connect(self._save_report)
+        self.open_run_btn = QPushButton("Open a run…")
+        self.open_run_btn.setToolTip("Read a run folder from an earlier session back into this window")
+        self.open_run_btn.clicked.connect(self._open_run_dialog)
         h.addWidget(self.run_btn)
         h.addWidget(self.report_btn)
+        h.addWidget(self.open_run_btn)
         h.addStretch(1)
         return w
+
+    def _viewing_bar(self):
+        """Shown only while a past run is open, so read-only is impossible to miss."""
+        bar = QFrame()
+        bar.setStyleSheet("QFrame{background:#fdf6e3;border-bottom:1px solid #e0d6b8;}")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(8, 4, 8, 4)
+        h.setSpacing(8)
+        self.viewing_label = QLabel("")
+        self.viewing_label.setWordWrap(True)
+        again = QPushButton("Use these inputs again")
+        again.setToolTip("Put this run's cell and settings back in the form. The old folder is not touched.")
+        again.clicked.connect(self._use_inputs_again)
+        close = QPushButton("Close")
+        close.clicked.connect(self._close_run)
+        h.addWidget(self.viewing_label, 1)
+        h.addWidget(again)
+        h.addWidget(close)
+        bar.setVisible(False)
+        return bar
+
+    def _runs_root(self):
+        return (self.settings.get("run_root")
+                or os.path.join(os.path.expanduser("~"), "pw-workbench", "runs"))
+
+    def _show_runs_folder(self):
+        root = self._runs_root()
+        try:
+            os.makedirs(root, exist_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, "No runs folder", "%s\n\n%s" % (root, exc))
+            return
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(root)):
+            QMessageBox.information(self, "Runs folder", root)
+
+    def _open_run_dialog(self):
+        if self.run and self.run.status == "running":
+            QMessageBox.information(self, "A run is going", "Let this run finish or stop it first.")
+            return
+        dlg = RunPicker(self._runs_root(), self)
+        if dlg.exec() == QDialog.Accepted:
+            info = dlg.chosen()
+            if info:
+                self._open_run(info)
+
+    def _open_run(self, info):
+        """Fill the panes from the files in that folder. Nothing is written."""
+        try:
+            st, cards = reopen.structure_from_input(info["steps"][0]["input"],
+                                                    info["steps"][0]["in"])
+        except Exception as exc:
+            st, cards = None, {}
+            note = "the cell could not be rebuilt from the input: %s" % exc
+        else:
+            note = ""
+        if st:
+            self.structure = st
+            self.full_structure = st
+            self.reduction = None
+            self.edit_note = None
+            self.undo_btn.setVisible(False)
+            self.view.set_structure(st)
+        self.past = info
+        self.viewing = True
+        self.job = info["job"] or "scf"
+        self.job_combo.blockSignals(True)
+        self.job_combo.setCurrentIndex(max(0, self.job_combo.findData(self.job)))
+        self.job_combo.blockSignals(False)
+        self._show_cell_controls(self.job == "vcr")
+        self.params = reopen.params_from(info)
+        self.past_params = dict(self.params)
+        # the ratio note belongs to this run's own numbers, not to the loaded cell
+        w = self.params.get("ecutwfc") or 40.0
+        self.cutoff_ratio = (self.params.get("ecutrho") or 4 * w) / w
+        self.cutoff_kind = "this run"
+        self.cutoff_stated = None
+        self.cutoff_viewing = True
+        self.run_cell_before = [list(row) for row in st["cell"]] if st else None
+        self.steps = [{"name": s["name"], "exe": s["exe"], "input": s["input"]} for s in info["steps"]]
+        self.step_combo.blockSignals(True)
+        self.step_combo.clear()
+        for s in info["steps"]:
+            label = "%s  ·  %s" % (s["name"], s["exe"])
+            if not s["has_out"]:
+                label += "   (no output)"
+            self.step_combo.addItem(label)
+        self.step_combo.setCurrentIndex(0)
+        self.step_combo.blockSignals(False)
+        self.run = reopen.PastRun(info)
+        self.log_off = 0
+        self._fill_form()
+        self._on_step_changed(0)
+        self.summary_view.setPlainText("\n".join(self._summary_rows()))
+        self._plot()
+        self.viewing_label.setText(
+            "Viewing %s  ·  %s  ·  %s  ·  %s   — read-only, nothing is written to this folder"
+            % (info["name"], info["job_label"], info["when_text"],
+               "%s: %s" % (info["status"], info["detail"]) if info["detail"] else info["status"]))
+        if note:
+            self.viewing_label.setText(self.viewing_label.text() + "\n" + note)
+        self.viewing_bar.setVisible(True)
+        self.run_btn.setEnabled(False)
+        self.run_btn.setToolTip("A past run is open. Use \"Use these inputs again\" to load it into the form.")
+        self.tabs.setCurrentIndex(TAB_SUMMARY)
+        self.statusBar().showMessage("Opened %s · read-only" % info["path"])
+
+    def _close_run(self):
+        """Back to the live window, with whatever cell was loaded before."""
+        self.viewing = False
+        self.past = None
+        self.past_params = None
+        self.cutoff_viewing = False
+        self.viewing_bar.setVisible(False)
+        self.run_btn.setEnabled(True)
+        self.run_btn.setToolTip("")
+        self.run = None
+        self.summary_view.clear()
+        self.output_view.clear()
+        self.use_relaxed_btn.setVisible(False)
+        self.save_relaxed_btn.setVisible(False)
+        self._plot()
+        if self.structure:
+            self.view.set_structure(self.structure)
+            self._fill_form()
+            self._rebuild()
+        self.statusBar().showMessage("Closed the past run.")
+
+    def _use_inputs_again(self):
+        """Put that run's cell and settings in the form; Run then writes a new folder."""
+        if not self.past:
+            return
+        info = self.past
+        try:
+            st, cards = reopen.structure_from_input(info["steps"][0]["input"],
+                                                    info["steps"][0]["in"])
+        except Exception as exc:
+            QMessageBox.warning(self, "Cannot reuse that run",
+                                "The cell in %s could not be rebuilt: %s" % (info["path"], exc))
+            return
+        self.structure = st
+        self.full_structure = st
+        self.reduction = None
+        self.edit_note = None
+        self.undo_btn.setVisible(False)
+        self.view.set_structure(st)
+        self.job = info["job"] or "scf"
+        self.job_combo.setCurrentIndex(max(0, self.job_combo.findData(self.job)))
+        self._show_cell_controls(self.job == "vcr")
+        p = reopen.params_from(info)
+        p["pseudos"] = self._scan_pseudos(p.get("pseudo_dir") or "", self.env.get("wrapper") or "")
+        p["_suggested"] = (p.get("ecutwfc"), p.get("ecutrho"))
+        self.params = p
+        self._close_run()
+        try:
+            # the ratio note belongs to the pseudopotential type again, not to the old run
+            self._suggest_cutoffs(p.get("pseudo_dir") or "", p["pseudos"], self.env.get("wrapper") or "")
+        except Exception:
+            pass
+        self._fill_form()
+        self.tabs.setCurrentIndex(TAB_INPUT)
+        self.statusBar().showMessage(
+            "Inputs from %s are in the form. Run writes them into a new folder; %s is untouched."
+            % (info["name"], info["name"]))
 
     def _tabs(self):
         self.tabs = QTabWidget()
@@ -1253,8 +1544,12 @@ class MainWindow(QMainWindow):
         self._rebuild()
 
     def _on_step_changed(self, index):
-        if 0 <= index < len(self.steps):
-            self.input_view.setPlainText(self.steps[index]["input"])
+        if not (0 <= index < len(self.steps)):
+            return
+        step = self.steps[index]
+        self.input_view.setPlainText(step["input"])
+        if self.viewing and self.past and 0 <= index < len(self.past["steps"]):
+            self.output_view.setPlainText(reopen.step_output_text(self.past["steps"][index]))
 
     # ---------------- running ------------------------------------------
     def _run(self):
@@ -1334,6 +1629,8 @@ class MainWindow(QMainWindow):
             pass
 
     def _on_primary(self):
+        if self.viewing:
+            return
         if self.run and self.run.status == "running":
             self._stop()
         else:
