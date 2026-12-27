@@ -4,6 +4,24 @@ import datetime, os, shlex, subprocess, threading, time
 
 CREATE_NO_WINDOW = 0x08000000
 
+def child_environment(base=None):
+    """The environment a pw.x child gets.
+
+    One thread per MPI rank unless PW_WORKBENCH_OMP_THREADS says otherwise. QE
+    reporting "Threads/MPI process: 16" on a 16-core machine is the
+    oversubscription that turns an hour into three.
+    """
+    env = dict(os.environ if base is None else base)
+    # Intel and gfortran both hold a pipe buffer unless told not to; without
+    # this the output arrives in 4 KB bursts or not at all
+    env["FORT_BUFFERED"] = "false"
+    env.setdefault("GFORTRAN_UNBUFFERED_ALL", "y")
+    threads = str(int(os.environ.get("PW_WORKBENCH_OMP_THREADS") or 1))
+    for name in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS"):
+        env[name] = threads
+    return env
+
+
 class Run:
     def __init__(self, root, steps, env):
         self.root = root
@@ -57,12 +75,10 @@ class Run:
                     fh.write(step["input"])
                 self.log("== %s  (%s)" % (step["name"], step["exe"]))
                 cmd = self.command(step["exe"])
+                child_env = child_environment()
+                self.log("OMP_NUM_THREADS=%s  (one thread per MPI rank)"
+                         % child_env["OMP_NUM_THREADS"])
                 self.log("$ " + " ".join(cmd))
-                child_env = dict(os.environ)
-                # Intel and gfortran both hold a pipe buffer unless told not to;
-                # without this the output arrives in 4 KB bursts or not at all
-                child_env["FORT_BUFFERED"] = "false"
-                child_env.setdefault("GFORTRAN_UNBUFFERED_ALL", "y")
                 extra = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
                 with open(inp, encoding="utf-8") as fin, \
                         open(out, "w", encoding="utf-8", buffering=1) as fout:

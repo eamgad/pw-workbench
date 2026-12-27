@@ -159,6 +159,32 @@ def cores():
     except Exception:
         return os.cpu_count() or 1
 
+def physical_cores():
+    """Real cores, not hyperthreads, where the platform will say so."""
+    logical = cores()
+    try:
+        if os.name != "nt":
+            ids = set()
+            with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as fh:
+                physical = core = None
+                for line in fh:
+                    if line.startswith("physical id"):
+                        physical = line.split(":")[1].strip()
+                    elif line.startswith("core id"):
+                        core = line.split(":")[1].strip()
+                    elif not line.strip():
+                        if physical is not None and core is not None:
+                            ids.add((physical, core))
+                        physical = core = None
+                if physical is not None and core is not None:
+                    ids.add((physical, core))
+            if ids:
+                return len(ids)
+    except OSError:
+        pass
+    return logical
+
+
 def total_memory_bytes():
     """Physical memory, on either platform, without a third-party module."""
     if os.name == "nt":
@@ -268,6 +294,7 @@ def environment(settings=None):
         "version": ver,
         "mpirun": (settings.get("mpirun") or "").strip() or (mpirun() or ""),
         "cores": cores(),
+        "physical_cores": physical_cores(),
         "memory_bytes": total_memory_bytes(),
         "wsl": is_wsl(),
         "pseudo_dirs": pseudo_dirs(),

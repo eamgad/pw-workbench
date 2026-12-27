@@ -24,6 +24,7 @@ from .findbar import FindBar
 from .example import SI_EXAMPLE, upf_cutoffs, _inverse
 from .runner import Run, new_run_dir
 from .reduce import primitive_cell
+from . import reduce as reduceops
 from . import edit as editops
 from .structure import (VALENCE, read_xyz, bravais, cell_volume, default_k_grid,
                         params_from_cell, species)
@@ -31,6 +32,22 @@ from .structure import (VALENCE, read_xyz, bravais, cell_volume, default_k_grid,
 TAB_INPUT, TAB_VIEW, TAB_OUTPUT, TAB_SUMMARY, TAB_PLOT = range(5)
 
 JOB_ORDER = [(key, jobs.JOBS[key]["label"]) for key in jobs.ORDER]
+
+def cutoff_ratio(kinds):
+    """ecutrho / ecutwfc for the pseudopotential types in play."""
+    if any(k == "PAW" for k in kinds):
+        return 12.0
+    if any(k == "US" for k in kinds):
+        return 8.0
+    return 4.0
+
+
+def cutoff_kind(kinds):
+    for kind, name in (("PAW", "PAW"), ("US", "ultrasoft"), ("NC", "norm-conserving")):
+        if kind in kinds:
+            return name
+    return "unknown"
+
 
 def mono_font(size=9):
     f = QFont("Monospace")
@@ -433,6 +450,11 @@ class MainWindow(QMainWindow):
         self.structure_label = QLabel("No structure loaded.")
         self.structure_label.setWordWrap(True)
         v.addWidget(self.structure_label)
+        self.centring_label = QLabel("")
+        self.centring_label.setWordWrap(True)
+        self.centring_label.setStyleSheet("color:#8a4b0f;")
+        self.centring_label.setVisible(False)
+        v.addWidget(self.centring_label)
         return box
 
     def _calc_box(self):
@@ -457,6 +479,12 @@ class MainWindow(QMainWindow):
         form.addRow("Pseudopotentials", entry("pseudo_dir"))
         form.addRow("ecutwfc (Ry)", entry("ecutwfc"))
         form.addRow("ecutrho (Ry)", entry("ecutrho"))
+        self.cutoff_note = QLabel("")
+        self.cutoff_note.setWordWrap(True)
+        self.cutoff_note.setStyleSheet("color:#555;")
+        form.addRow("", self.cutoff_note)
+        self.w["ecutwfc"].textChanged.connect(lambda _t: self._update_cutoff_note())
+        self.w["ecutrho"].textChanged.connect(lambda _t: self._update_cutoff_note())
         kg = QHBoxLayout()
         self.k = []
         for _ in range(3):
@@ -469,7 +497,12 @@ class MainWindow(QMainWindow):
         self.occ_combo.addItem("smearing (metal)", "smearing")
         form.addRow("Occupations", self.occ_combo)
         self.np_spin = QSpinBox(); self.np_spin.setRange(1, 256)
+        self.np_spin.valueChanged.connect(lambda _v: self._update_cores_note())
         form.addRow("Cores (-np)", self.np_spin)
+        self.cores_note = QLabel("")
+        self.cores_note.setWordWrap(True)
+        self.cores_note.setStyleSheet("color:#555;")
+        form.addRow("", self.cores_note)
         self.path_spin = QSpinBox(); self.path_spin.setRange(5, 200); self.path_spin.setSingleStep(5)
         form.addRow("Path points", self.path_spin)
         self.dofree_combo = QComboBox()
@@ -484,6 +517,70 @@ class MainWindow(QMainWindow):
         form.addRow("Pressure (kbar)", self.press_edit)
         self._show_cell_controls(self.job == "vcr")
         return box
+
+    def _update_cutoff_note(self):
+        """Show the ratio, and say what QE says when it is too big."""
+        try:
+            w = float(self.w["ecutwfc"].text())
+            r = float(self.w["ecutrho"].text())
+        except (KeyError, ValueError):
+            self.cutoff_note.setText("")
+            return
+        if w <= 0:
+            self.cutoff_note.setText("")
+            return
+        ratio = getattr(self, "cutoff_ratio", 4.0)
+        kind = getattr(self, "cutoff_kind", "unknown")
+        shown = r / w
+        text = "ecutrho / ecutwfc = %.1f  ·  %s needs %.0f" % (shown, kind, ratio)
+        stated = getattr(self, "cutoff_stated", None)
+        if shown > ratio + 0.05:
+            text += "  ·  QE: no reason to have ecutrho>%.0f*ecutwfc" % ratio
+            self.cutoff_note.setStyleSheet("color:#8a4b0f;")
+        else:
+            if stated:
+                text += "  ·  the file suggests %.0f Ry" % stated
+            self.cutoff_note.setStyleSheet("color:#555;")
+        self.cutoff_note.setText(text)
+
+    def _update_cores_note(self):
+        """More ranks than cores is slower, not faster."""
+        physical = self.env.get("physical_cores") or self.env.get("cores") or 1
+        logical = self.env.get("cores") or physical
+        ranks = self.np_spin.value()
+        if ranks > physical:
+            self.cores_note.setText(
+                "%d ranks on %d physical core%s (%d logical) — oversubscribed, and that is "
+                "slower. Each rank runs one thread (OMP_NUM_THREADS=1)."
+                % (ranks, physical, "" if physical == 1 else "s", logical))
+            self.cores_note.setStyleSheet("color:#8a4b0f;")
+        else:
+            self.cores_note.setText("one thread per rank (OMP_NUM_THREADS=1)")
+            self.cores_note.setStyleSheet("color:#555;")
+
+    def _update_centring_warning(self):
+        """A cell that repeats by a fraction of itself costs k-points for nothing."""
+        st = self.structure
+        if not st:
+            self.centring_label.setVisible(False)
+            return
+        found = reduceops.translations(st["cell"], st["atoms"])
+        if len(found) <= 1:
+            self.centring_label.setVisible(False)
+            return
+        others = [t for t in found if any(abs(v) > 1e-6 and abs(v - 1.0) > 1e-6 for v in t)]
+        if not others:
+            self.centring_label.setVisible(False)
+            return
+        shortest = min(others, key=lambda t: sum(v * v for v in t))
+        self.centring_label.setText(
+            "This cell repeats itself: the translation (%s) maps it onto itself, %d times over. "
+            "Quantum ESPRESSO will print \"This is a supercell, fractional translations are "
+            "disabled\", drop those operations and use fewer symmetry operations, so the k-point "
+            "count is roughly %d× larger than it needs to be. Reduce to primitive cell gives %d atoms."
+            % (", ".join(("%.3f" % v).rstrip("0").rstrip(".") for v in shortest),
+               len(found), len(found), len(st["atoms"]) // len(found)))
+        self.centring_label.setVisible(True)
 
     def _show_cell_controls(self, on):
         """The &CELL controls belong to vc-relax and nothing else."""
@@ -991,7 +1088,14 @@ class MainWindow(QMainWindow):
         return {el: detect.match_pseudo(el, files) for el in species(self.structure["atoms"])}
 
     def _suggest_cutoffs(self, pdir, pseudos, wrap=""):
-        ecut_w, ecut_r, kinds = 40.0, 320.0, []
+        """ecutwfc and ecutrho from what the pseudopotentials themselves say.
+
+        The charge-density cutoff follows the pseudopotential type: a
+        norm-conserving set needs 4x the wavefunction cutoff, ultrasoft about
+        8x, PAW 8 to 12x. QE says so in its own warning when the ratio is
+        larger: "no reason to have ecutrho>4*ecutwfc".
+        """
+        ecut_w, stated_r, kinds = 40.0, None, []
         for el in species(self.structure["atoms"]):
             f = pseudos.get(el)
             if not f:
@@ -1001,11 +1105,12 @@ class MainWindow(QMainWindow):
             if w:
                 ecut_w = max(ecut_w, w)
             if r_:
-                ecut_r = max(ecut_r, r_)
-        if ecut_r <= ecut_w:
-            ecut_r = 4 * ecut_w
-        if any(k in ("US", "PAW") for k in kinds) and ecut_r < 8 * ecut_w:
-            ecut_r = 8 * ecut_w
+                stated_r = max(stated_r or 0.0, r_)
+        self.cutoff_ratio = cutoff_ratio(kinds)
+        self.cutoff_kind = cutoff_kind(kinds)
+        self.cutoff_stated = stated_r          # what the file itself suggests, for the note
+        # the charge-density cutoff follows the type, which is the rule QE checks
+        ecut_r = self.cutoff_ratio * ecut_w
         return round(ecut_w, 1), round(ecut_r, 1)
 
     def _rescan_pseudos(self):
@@ -1074,6 +1179,9 @@ class MainWindow(QMainWindow):
         self.occ_combo.setCurrentIndex(0 if p.get("occupations") == "fixed" else 1)
         self.np_spin.setValue(self.settings.get("np") or min(14, self.env["cores"]))
         self.path_spin.setValue(p.get("path_npts", 30))
+        self._update_cutoff_note()
+        self._update_cores_note()
+        self._update_centring_warning()
         st = self.structure
         if st:
             text = ("%d atoms · %s · %s · %.2f Å³\n%s" % (len(st["atoms"]),
@@ -1216,6 +1324,7 @@ class MainWindow(QMainWindow):
         if self.env.get("wrapper"):
             lines.append("%-9s %s" % ("through", self.env["wrapper"]))
         lines.append("%-9s -np %s" % ("cores", self.settings.get("np") or ""))
+        lines.append("%-9s OMP_NUM_THREADS=1 (one thread per rank)" % "threads")
         for element, f in (self.params.get("pseudos") or {}).items():
             lines.append("%-9s %s  %s" % ("pseudo", element, f or "not found"))
         try:
