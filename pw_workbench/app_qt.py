@@ -20,6 +20,7 @@ from matplotlib.figure import Figure
 
 from . import __version__, detect, estimate as est, jobs, kpath, parse, plot_qt, report, settings, summary
 from . import reopen
+from . import cif as cifmod
 from .viewer import BACKGROUNDS, CrystalView
 from .findbar import FindBar
 from .example import SI_EXAMPLE, upf_cutoffs, _inverse
@@ -1325,7 +1326,8 @@ class MainWindow(QMainWindow):
 
     def _browse_structure(self):
         path, _ = QFileDialog.getOpenFileName(self, "Open a structure", "",
-                                              "xyz files (*.xyz);;All files (*)")
+                                              "structures (*.xyz *.cif);;xyz files (*.xyz);;"
+                                              "CIF files (*.cif);;All files (*)")
         if path:
             self.xyz_edit.setText(path)
             self._load_structure(path=path)
@@ -1346,14 +1348,20 @@ class MainWindow(QMainWindow):
             else:
                 if not path:
                     raise ValueError("Choose a structure file first.")
-                st = read_xyz(path)
-                if not st.get("cell"):
-                    raise ValueError("this xyz has no cell: add a Lattice= line (ASE extxyz), "
-                                     "or use the silicon example")
-                inv = _inverse(st["cell"])
-                st["atoms"] = [(s, *[sum(inv[i][j] * (x, y, z)[j] for j in range(3)) for i in range(3)])
-                               for s, x, y, z in st["atoms"]]
-                st["path"] = path
+                if cifmod.looks_like_cif(path):
+                    # a CIF already holds fractional positions and its own cell
+                    st = cifmod.read_cif(path)
+                    st["cif_report"] = st.get("report") or ""
+                else:
+                    st = read_xyz(path)
+                    if not st.get("cell"):
+                        raise ValueError("this xyz has no cell: add a Lattice= line (ASE "
+                                         "extxyz), or use the silicon example")
+                    inv = _inverse(st["cell"])
+                    st["atoms"] = [(s, *[sum(inv[i][j] * (x, y, z)[j] for j in range(3))
+                                         for i in range(3)])
+                                   for s, x, y, z in st["atoms"]]
+                    st["path"] = path
         except Exception as exc:
             QMessageBox.critical(self, "Cannot read that structure", str(exc))
             return
@@ -1479,6 +1487,8 @@ class MainWindow(QMainWindow):
                                                           ", ".join(species(st["atoms"])),
                                                           st["lattice"], st["volume"],
                                                           st.get("path") or ""))
+            if st.get("cif_report"):
+                text += "\n" + st["cif_report"]
             if self.edit_note:
                 text += "\n" + self.edit_note
             self.structure_label.setText(text)
@@ -1807,7 +1817,8 @@ class MainWindow(QMainWindow):
         default = os.path.join(self.run.root if self.run else ".",
                                "%s_relaxed.xyz" % (self.params.get("prefix") or "pw"))
         path, _ = QFileDialog.getSaveFileName(self, "Save the relaxed cell", default,
-                                              "xyz files (*.xyz);;All files (*)")
+                                              "structures (*.xyz *.cif);;xyz files (*.xyz);;"
+                                              "CIF files (*.cif);;All files (*)")
         if not path:
             return
         cell = st["cell"]

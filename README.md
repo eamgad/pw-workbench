@@ -1,4 +1,4 @@
-# PW Workbench 0.3.1
+# PW Workbench 0.3.2
 
 A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
 DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
