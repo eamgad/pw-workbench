@@ -1,31 +1,74 @@
 name: build-windows
 
+# Builds the one-file Windows exe and attaches it to the release for the tag,
+# so the download works for anyone with the link and needs no Python, no Qt and
+# no GitHub account. A manual run builds and keeps the exe as an artifact only.
+
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: write          # gh release create and gh release upload
 
 jobs:
   exe:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.14'
+
+      # Pinned to the versions the exe was tested with on Windows 11.
       - name: Install
-        run: python -m pip install --upgrade pip pyinstaller pyside6 matplotlib
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "pyinstaller==6.22.3" "pyside6==6.12.1" "matplotlib>=3.8"
+
+      # python -m, not pyinstaller: a stale pyinstaller.exe from another
+      # interpreter on PATH fails with "Unable to create process".
       - name: Build
-        run: pyinstaller pw-workbench.spec
-      - name: Check what was built
-        run: dir dist
-      - name: Publish to Releases
+        run: python -m PyInstaller pw-workbench.spec --noconfirm
+
+      - name: Check the exe is really there
+        shell: pwsh
+        run: |
+          $exe = "dist/PW-Workbench.exe"
+          if (-not (Test-Path $exe)) { throw "$exe was not built" }
+          $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+          "built $exe, $mb MB"
+          if ($mb -lt 20) { throw "$exe is only $mb MB: Qt is probably missing from the bundle" }
+
+      - name: Keep the exe as an artifact too
+        uses: actions/upload-artifact@v4
+        with:
+          name: PW-Workbench-${{ github.ref_name }}
+          path: dist/PW-Workbench.exe
+          if-no-files-found: error
+
+      - name: Attach the exe to the release
         if: startsWith(github.ref, 'refs/tags/')
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view "${{ github.ref_name }}" || gh release create "${{ github.ref_name }}" --title "PW Workbench ${{ github.ref_name }}" --notes "Windows build: no Python and no Qt needed. See README for the WSL 2 route to Quantum ESPRESSO."
-          gh release upload "${{ github.ref_name }}" dist/PW-Workbench.exe --clobber
+          $tag = "${{ github.ref_name }}"
+          $repo = "${{ github.repository }}"
+          $notes = @"
+          Windows build of PW Workbench $tag: one file, no Python and no Qt needed.
+
+          Download PW-Workbench.exe below, put it anywhere and double-click it.
+          Quantum ESPRESSO is not included; point the app at your own pw.x, or use
+          WSL 2 (see the README).
+          "@
+          gh release view $tag --repo $repo 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --repo $repo --title "PW Workbench $tag" --notes $notes --verify-tag
+          }
+          gh release upload $tag dist/PW-Workbench.exe --repo $repo --clobber
+          $size = gh release view $tag --repo $repo --json assets --jq '.assets[] | select(.name=="PW-Workbench.exe") | .size'
+          if (-not $size) { throw "PW-Workbench.exe is not attached to $tag" }
+          "release $tag now carries PW-Workbench.exe, $size bytes"
