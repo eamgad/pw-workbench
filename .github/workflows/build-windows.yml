@@ -59,7 +59,7 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $repo = "${{ github.repository }}"
           $notes = @"
-          Windows build of PW Workbench $tag: one file, no Python and no Qt needed.
+          Windows build of PW Workbench ${tag}: one file, no Python and no Qt needed.
 
           Download the .exe below, put it anywhere and double-click it.
           Quantum ESPRESSO is not included; point the app at your own pw.x, or use
