@@ -36,17 +36,18 @@ jobs:
       - name: Check the exe is really there
         shell: pwsh
         run: |
-          $exe = "dist/PW-Workbench.exe"
-          if (-not (Test-Path $exe)) { throw "$exe was not built" }
-          $mb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
-          "built $exe, $mb MB"
-          if ($mb -lt 20) { throw "$exe is only $mb MB: Qt is probably missing from the bundle" }
+          # the spec names the file after the version in pw_workbench/__init__.py
+          $exe = Get-ChildItem dist/PW-Workbench-*.exe | Select-Object -First 1
+          if (-not $exe) { throw "no dist/PW-Workbench-*.exe was built" }
+          $mb = [math]::Round($exe.Length / 1MB, 1)
+          "built $($exe.Name), $mb MB"
+          if ($mb -lt 20) { throw "$($exe.Name) is only $mb MB: Qt is probably missing from the bundle" }
 
       - name: Keep the exe as an artifact too
         uses: actions/upload-artifact@v4
         with:
           name: PW-Workbench-${{ github.ref_name }}
-          path: dist/PW-Workbench.exe
+          path: dist/PW-Workbench-*.exe
           if-no-files-found: error
 
       - name: Attach the exe to the release
@@ -60,7 +61,7 @@ jobs:
           $notes = @"
           Windows build of PW Workbench $tag: one file, no Python and no Qt needed.
 
-          Download PW-Workbench.exe below, put it anywhere and double-click it.
+          Download the .exe below, put it anywhere and double-click it.
           Quantum ESPRESSO is not included; point the app at your own pw.x, or use
           WSL 2 (see the README).
           "@
@@ -68,7 +69,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) {
             gh release create $tag --repo $repo --title "PW Workbench $tag" --notes $notes --verify-tag
           }
-          gh release upload $tag dist/PW-Workbench.exe --repo $repo --clobber
-          $size = gh release view $tag --repo $repo --json assets --jq '.assets[] | select(.name=="PW-Workbench.exe") | .size'
-          if (-not $size) { throw "PW-Workbench.exe is not attached to $tag" }
-          "release $tag now carries PW-Workbench.exe, $size bytes"
+          $exe = Get-ChildItem dist/PW-Workbench-*.exe | Select-Object -First 1
+          if (-not $exe) { throw "no dist/PW-Workbench-*.exe to attach" }
+          gh release upload $tag $exe.FullName --repo $repo --clobber
+          $names = gh release view $tag --repo $repo --json assets --jq '.assets[].name'
+          if ($names -notcontains $exe.Name) { throw "$($exe.Name) is not attached to $tag" }
+          "release $tag now carries $($exe.Name), $($exe.Length) bytes"
