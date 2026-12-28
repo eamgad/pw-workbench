@@ -164,10 +164,20 @@ def pdos_post(p):
                       "/"]) + "\n"
 
 def bands_post(p):
+    """bands.x: plain energy ordering, which is also what QE does by default.
+
+    no_overlap = .false. turns on the overlap-matching branch in punch_band: it
+    pairs each band at k with the one at k-1 whose wavefunction overlaps most,
+    but only among pairs less than 0.5 eV apart. At a degeneracy or a band
+    crossing no such pair exists and QE dies in routine "overlap" with "mask
+    has killed me" (PP/src/bands.f90), writing no filband.gnu. The default,
+    no_overlap = .true., skips that branch and still writes both filband and
+    filband.gnu.
+    """
     return "\n".join(["&BANDS",
                       "  prefix     = '%s'" % p["prefix"],
                       "  outdir     = './'",
                       "  filband    = '%s.bands'" % p["prefix"],
                       "  lsym       = .false.",
-                      "  no_overlap = .false.",
+                      "  no_overlap = .true.",
                       "/"]) + "\n"

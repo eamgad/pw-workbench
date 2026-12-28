@@ -163,6 +163,53 @@ def parse_bands(path):
         return []
     return bands
 
+K_BANDS = re.compile(r"^\s*k\s*=\s*(%s)\s+(%s)\s+(%s).*bands \(ev\)" % (NUM, NUM, NUM), re.M)
+
+
+def parse_eigenvalues(text):
+    """The eigenvalues pw.x prints at each k point, with verbosity='high'.
+
+    Returns [{"k": (x, y, z), "energies": [...]}] in the order printed. A k
+    point may legitimately appear more than once along a path (a band path
+    visits Gamma twice), so nothing is merged: the list is the path."""
+    out = []
+    lines = text.splitlines()
+    i = 0
+    while i < len(lines):
+        m = K_BANDS.search(lines[i])
+        if not m:
+            i += 1
+            continue
+        k = (_f(m.group(1)), _f(m.group(2)), _f(m.group(3)))
+        values, i = [], i + 1
+        while i < len(lines):
+            line = lines[i].strip()
+            if not line:
+                i += 1
+                if values:
+                    break
+                continue
+            try:
+                values.extend(float(x) for x in line.split())
+            except ValueError:
+                break
+            i += 1
+        if values:
+            out.append({"k": k, "energies": values})
+    return out
+
+
+def bands_from_eigenvalues(blocks):
+    """The same shape parse_bands returns, with the k-point number as x."""
+    if not blocks:
+        return []
+    nbnd = min(len(b["energies"]) for b in blocks)
+    if nbnd <= 0:
+        return []
+    return [[(i + 1, b["energies"][ib]) for i, b in enumerate(blocks)]
+            for ib in range(nbnd)]
+
+
 def parse_dos(path):
     xs, ys = [], []
     try:

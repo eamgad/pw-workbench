@@ -885,6 +885,8 @@ class MainWindow(QMainWindow):
         self.job_combo.blockSignals(False)
         self._show_cell_controls(self.job == "vcr")
         self.params = reopen.params_from(info)
+        if self.job == "bands":
+            self._path_from_input(info, st)
         self.past_params = dict(self.params)
         # the ratio note belongs to this run's own numbers, not to the loaded cell
         w = self.params.get("ecutwfc") or 40.0
@@ -923,6 +925,34 @@ class MainWindow(QMainWindow):
         self.run_btn.setToolTip("A past run is open. Use \"Use these inputs again\" to load it into the form.")
         self.tabs.setCurrentIndex(TAB_SUMMARY)
         self.statusBar().showMessage("Opened %s · read-only" % info["path"])
+
+    def _path_from_input(self, info, st):
+        """A bands run keeps its path in the K_POINTS card: read the labels back.
+
+        The card carries coordinates and weights, not the labels, so the labels
+        come from the cell's own lattice family, and only when the vertex count
+        matches the card. Otherwise the plot is drawn unlabelled rather than
+        with the wrong names on the ticks. The path card is in the bands step,
+        not in the SCF step, so every step's input is looked at."""
+        kp = {}
+        for step in info.get("steps") or []:
+            try:
+                card = reopen.read_input(step.get("input") or "")
+            except Exception:                                  # noqa: BLE001
+                continue
+            found = card.get("kpoints") or {}
+            if found.get("kind") and "auto" not in found["kind"]:
+                kp = found
+                break
+        weights = kp.get("weights") or []
+        if weights:
+            self.params["path_npts"] = weights[0]
+        if not st:
+            return
+        labels, points = kpath.default_path(st.get("lattice") or "")
+        if labels and kp.get("count") == len(labels):
+            self.params["path_labels"] = labels
+            self.params["path_points"] = points
 
     def _close_run(self):
         """Back to the live window, with whatever cell was loaded before."""
@@ -2040,13 +2070,32 @@ class MainWindow(QMainWindow):
         elif self.job == "bands":
             f = os.path.join(self.run.root, "%s.bands.gnu" % self.params.get("prefix", "pw"))
             bands = parse.parse_bands(f)
-            idx, acc = [], 0
             n = self.params.get("path_npts", 30)
             labs = self.params.get("path_labels", [])
-            for i in range(len(labs)):
-                idx.append(acc)
-                acc += n if i < len(labs) - 1 else 1
-            plot_qt.draw_bands(ax, bands, self._fermi(), labs, idx)
+            if bands:
+                idx, acc = [], 0
+                for i in range(len(labs)):
+                    idx.append(acc)
+                    acc += n if i < len(labs) - 1 else 1
+                plot_qt.draw_bands(ax, bands, self._fermi(), labs, idx)
+            else:
+                # bands.x wrote no .gnu file: use the eigenvalues pw.x printed
+                text = ""
+                for s in self.run.steps:
+                    p = os.path.join(self.run.root, s["name"] + ".out")
+                    try:
+                        with open(p, encoding="utf-8", errors="replace") as fh:
+                            text += fh.read()
+                    except OSError:
+                        pass
+                bands = parse.bands_from_eigenvalues(parse.parse_eigenvalues(text))
+                if bands:
+                    idx = [i * n for i in range(len(labs))] if labs else []
+                    plot_qt.draw_bands(ax, bands, self._fermi(), labs, idx)
+                    ax.set_title("from the eigenvalues in the run's output: bands.x wrote "
+                                 "no .gnu file", fontsize=8)
+                else:
+                    plot_qt._empty(ax, "no band data in this run")
         elif self.job == "conv":
             energies = []
             for s in self.run.steps:

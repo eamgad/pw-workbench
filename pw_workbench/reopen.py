@@ -234,8 +234,17 @@ def read_input(text):
                 count = int(float(kbody[0].split()[0]))
             except (IndexError, ValueError):
                 count = 0
+            rows = kbody[1:1 + count]
+            weights = []
+            for row in rows:
+                parts = row.split()
+                if len(parts) >= 4:
+                    try:
+                        weights.append(int(float(parts[3])))
+                    except ValueError:
+                        pass
             d["kpoints"] = {"kind": low.split()[0] if low.split() else "list",
-                            "count": count, "lines": kbody[1:1 + count]}
+                            "count": count, "lines": rows, "weights": weights}
     d["cell"], d["cell_note"], d["atoms"] = cell, note, atoms
     return d
 
