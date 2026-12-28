@@ -908,6 +908,9 @@ class MainWindow(QMainWindow):
         self._fill_form()
         self._on_step_changed(0)
         self.summary_view.setPlainText("\n".join(self._summary_rows()))
+        relaxed = self.job == "vcr" and self._relaxed_structure() is not None
+        self.use_relaxed_btn.setVisible(relaxed)
+        self.save_relaxed_btn.setVisible(relaxed)
         self._plot()
         self.viewing_label.setText(
             "Viewing %s  ·  %s  ·  %s  ·  %s   — read-only, nothing is written to this folder"
@@ -1839,6 +1842,10 @@ class MainWindow(QMainWindow):
     # ---------------- the primitive cell --------------------------------
     def _apply_edit(self, new_structure, note, tot_charge=0, tot_charge_note=""):
         """Show an edited cell as a view of the loaded one, keeping the original."""
+        # an edit is work on the live form: a past run must not hold the window
+        # read-only after the user has just taken something out of it
+        if self.viewing:
+            self._close_run()
         prefix = self.params.get("prefix")
         new = dict(new_structure)
         new["path"] = self.structure.get("path") or ""
