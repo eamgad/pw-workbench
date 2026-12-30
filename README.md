@@ -5,7 +5,7 @@ DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
 job writes the Quantum ESPRESSO input files it is, runs them in a folder of its
 own, reads the numbers back, and keeps a report you can send to someone.
 
-GPL-3.0.
+GPL-3.0, a later version of the licence Quantum ESPRESSO uses.
 
 ## Install on Ubuntu, or in WSL 2 on Windows
 
