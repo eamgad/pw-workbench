@@ -1197,8 +1197,7 @@ class MainWindow(QMainWindow):
         row("Running", running)
         row("Author", "Elshafie A.M. Gad\nProfessor of Petroleum & Petrochemicals, "
                       "Egyptian Petroleum Research Institute, Cairo.")
-        row("Licence", "GPL-2.0, the same licence as Quantum ESPRESSO. "
-                       "This program comes with no warranty.")
+        row("Licence", "GPL-3.0. This program comes with no warranty.")
         row("Quantum ESPRESSO", self._qe_line())
         outer.addLayout(rows)
 
