@@ -29,6 +29,7 @@ jobs:
       - run: python tests/test_advice.py
       - run: python tests/test_bands.py
       - run: python tests/test_packaging.py
+      - run: python tests/test_presentation.py
       - run: python tests/test_reopen.py
       - run: python tests/test_cif.py
       - run: python tests/test_readonly.py

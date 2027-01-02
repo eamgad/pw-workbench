@@ -1,4 +1,4 @@
-# PW Workbench 0.3.7
+# PW Workbench 0.3.8
 
 A window on Quantum ESPRESSO for crystalline solids. Six jobs: SCF, Relax, Bands,
 DOS, PDOS, and a convergence study of the total energy against the cutoff. Each
@@ -130,6 +130,11 @@ search field.
 
 **Help → About**, or the About button in the header, shows the version, the
 licence, the Quantum ESPRESSO it is running against and the source link.
+
+**Presentation**, beside it, opens the slides for this program in whatever your
+machine uses for a .pptx. The deck travels inside the exe, so the button works
+with no internet and nothing to download, and it opens a copy outside the program
+so the slides stay put after the window closes.
 
 The header always shows the Quantum ESPRESSO version and **the exact `pw.x` that
 will run**, so a second QE build on the same machine cannot be picked silently.

@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
 from matplotlib.figure import Figure
 
-from . import __version__, detect, estimate as est, jobs, kpath, parse, plot_qt, report, settings, summary
+from . import __version__, detect, estimate as est, jobs, kpath, parse, plot_qt, presentation, report, settings, summary
 from . import reopen
 from . import cif as cifmod
 from .viewer import BACKGROUNDS, CrystalView
@@ -513,6 +513,11 @@ class MainWindow(QMainWindow):
         self.busy.setToolTip("A run is in progress")
         self.busy.setVisible(False)
         h.addWidget(self.busy, 0, Qt.AlignVCenter)
+        slides = QPushButton("Presentation")
+        slides.setFlat(True)
+        slides.setToolTip("Open the slides for this program")
+        slides.clicked.connect(self.show_presentation)
+        h.addWidget(slides, 0, Qt.AlignTop)
         about = QPushButton("About")
         about.setFlat(True)
         about.setToolTip("About PW Workbench")
@@ -1138,6 +1143,15 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(text)
         button.setText("Copied")
         QTimer.singleShot(1200, lambda: button.setText("Copy"))
+
+    def show_presentation(self):
+        """Open the deck that travels with the program, with the desktop's own viewer."""
+        path, error = presentation.open_deck()
+        if error is None:
+            return
+        QMessageBox.warning(self, "Presentation",
+                            "The slides could not be opened.\n\n%s\n\n%s"
+                            % (error, path or ""))
 
     def show_about(self):
         dialog = QDialog(self)
